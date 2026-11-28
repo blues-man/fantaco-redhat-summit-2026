@@ -19,6 +19,25 @@ maas:
   gatewayName: "maas-default-gateway"
   gatewayHost: ""
   gatewayClassName: "openshift-default"
+  # LoadBalancer (default) or ClusterIP.
+  #
+  # openshift-default gives the Gateway a type=LoadBalancer Service. On ROSA
+  # that silently becomes an AWS ELB and Route53 auto-creates the DNS record,
+  # so it just works and you never see the ELB. On a cluster with no cloud
+  # load balancer and no DNS zones — BareMetal/CNV, which is what RHDP orders
+  # are — the Service sits <pending> forever, the Gateway never reaches
+  # Programmed, and the MaaS sync parks on its health gate. Nothing after it
+  # is created: no model, so no key, so every seat's Claw fails
+  # CredentialsResolved=False. Diagnosed on cluster-sdglg 2026-11-28.
+  #
+  # ClusterIP renders a ConfigMap pinning the Service plus a Route in front of
+  # it, which is how the cluster exposes everything else (34 Routes there) and
+  # how RHOAI already runs its own data-science-gateway. Setting it flipped
+  # Programmed to True immediately.
+  #
+  # Only keep LoadBalancer if you deliberately want the MaaS gateway off the
+  # shared ingress controller — e.g. load high enough to be worth its own LB.
+  gatewayServiceType: "LoadBalancer"
   # A bare cluster has no GatewayClass. See templates/gateway.yaml.
   createGatewayClass: true
   # Empty means "use the cluster's default ingress certificate", resolved

@@ -303,6 +303,7 @@ spec:
           gatewayName: {{ .Values.maas.gatewayName }}
           gatewayHost: {{ include "openclaw.maasGatewayHost" . | quote }}
           gatewayClassName: {{ .Values.maas.gatewayClassName }}
+          gatewayServiceType: {{ .Values.maas.gatewayServiceType }}
           createGatewayClass: {{ .Values.maas.createGatewayClass }}
           tlsSecretName: {{ .Values.maas.tlsSecretName | quote }}
         seats:

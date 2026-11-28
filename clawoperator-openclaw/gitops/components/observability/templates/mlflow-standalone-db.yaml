@@ -46,7 +46,9 @@ metadata:
     argocd.argoproj.io/sync-wave: "1"
 spec:
   accessModes: [ReadWriteOnce]
+  {{- if .Values.storage.className }}
   storageClassName: {{ .Values.storage.className }}
+  {{- end }}
   resources:
     requests:
       storage: {{ .Values.observability.mlflow.pgStorage }}

@@ -16,8 +16,15 @@ observability:
     #     -o jsonpath='{.status.defaultChannel}'
     channel: "stable-6.7"
     obcName: "loki-bucket"
-    # Must match odf.obcStorageClassName in components/odf-mcg.
-    obcStorageClass: "openclaw-mcg-pv"
+    # Must name a bucket provisioner that EXISTS on the cluster.
+    # openshift-storage.noobaa.io is what an AgnosticV/RHDP ODF install
+    # provides, and is the right default because components.odfMcg is now
+    # off by default. Use "openclaw-mcg-pv" only when odfMcg.enabled=true,
+    # since that is what creates it. Get this wrong and the OBC sits with
+    # phase None forever, the observability sync parks waiting on it, and
+    # the LokiStack is never created — which presents as "Loki is missing"
+    # rather than "the bucket class does not exist". (cluster-sdglg, 2026-11-28)
+    obcStorageClass: "openshift-storage.noobaa.io"
 
   mlflow:
     # The standalone server: the OTLP trace backend for the whole demo.

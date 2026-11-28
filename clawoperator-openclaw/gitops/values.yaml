@@ -300,6 +300,13 @@ maas:
   # clusters this is usually data-science-gateway-class rather than
   # openshift-default. Gateway API must be enabled on the cluster.
   gatewayClassName: "openshift-default"
+  # LoadBalancer (cloud, e.g. ROSA where it becomes an ELB with Route53 DNS)
+  # or ClusterIP (Service pinned + exposed via a Route, like everything else
+  # on the cluster). RHDP BareMetal/CNV orders have no cloud load balancer and
+  # no DNS zones, so LoadBalancer leaves the Gateway <pending> forever and the
+  # whole MaaS chain — model, key, seat credentials — never comes up.
+  # Set ClusterIP there. See components/maas/values.yaml for the full finding.
+  gatewayServiceType: "LoadBalancer"
   # A bare OCP cluster has none, and without one the Gateway is accepted
   # but never programmed. Set false to reuse RHOAI's
   # data-science-gateway-class instead.
@@ -340,7 +347,7 @@ maas:
 # ============================================================
 storage:
   # gp3-csi on ROSA. Changes every PVC in the stack.
-  className: "gp3-csi"
+  className: ""   # empty = cluster default StorageClass; gp3-csi is ROSA-only
 
 # ============================================================
 # Components — each one is an ArgoCD Application
@@ -377,7 +384,7 @@ components:
 
   # ODF Multi-Cloud Gateway standalone for Loki's object storage. Wave -20.
   odfMcg:
-    enabled: true
+    enabled: false   # AgnosticV/RHDP already installs ODF; two installs brick openshift-storage
     channel: "stable-4.22"
     # There is no stsWorkaround flag and it is not an omission. The chart
     # owns the NooBaa CR and its own BucketClass/StorageClass, so object

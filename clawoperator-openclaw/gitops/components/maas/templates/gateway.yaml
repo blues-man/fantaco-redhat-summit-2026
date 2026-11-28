@@ -72,6 +72,27 @@ metadata:
     demo.redhat.com/application: "openclaw-on-openshift"
 spec:
   gatewayClassName: {{ .Values.maas.gatewayClassName }}
+{{- if eq .Values.maas.gatewayServiceType "ClusterIP" }}
+  # Keep the Gateway's Service off LoadBalancer and expose it with a Route
+  # instead (see route.yaml). The openshift-default GatewayClass otherwise
+  # creates a type=LoadBalancer Service, which is invisible on ROSA because AWS
+  # provisions an ELB and Route53 auto-creates the DNS record — and fatal
+  # anywhere without a cloud load balancer. Measured on cluster-sdglg
+  # (platform=BareMetal/CNV, publicZone and privateZone both unset):
+  #   Programmed=False AddressNotAssigned
+  #   LoadBalancerReady=False "The LoadBalancer service is pending"
+  #   DNSReady=False "No DNS zones are defined in the cluster dns config"
+  # The Service stays <pending> forever, the MaaS sync parks on the Gateway
+  # health gate, and nothing after it is ever created — no model, so no key,
+  # so every seat's Claw fails CredentialsResolved. Setting ClusterIP flipped
+  # Programmed to True immediately. This is the same mechanism RHOAI already
+  # uses for data-science-gateway via data-science-gateway-config.
+  infrastructure:
+    parametersRef:
+      group: ""
+      kind: ConfigMap
+      name: {{ .Values.maas.gatewayName }}-config
+{{- end }}
   listeners:
     - name: https
       hostname: {{ .Values.maas.gatewayHost | quote }}
@@ -101,4 +122,45 @@ spec:
         certificateRefs:
           - kind: Secret
             name: {{ printf "%s-service-tls" .Values.maas.gatewayName }}
+{{- end }}
+{{- if eq .Values.maas.gatewayServiceType "ClusterIP" }}
+---
+# Pins the Gateway's Service to ClusterIP. Referenced by the Gateway's
+# infrastructure.parametersRef above.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.maas.gatewayName }}-config
+  namespace: {{ .Values.maas.gatewayNamespace }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "4"
+  labels:
+    demo.redhat.com/application: "openclaw-on-openshift"
+data:
+  service: |
+    spec:
+      type: ClusterIP
+---
+# Route in front of the ClusterIP Gateway Service. passthrough, because the
+# Gateway terminates TLS itself for {{ .Values.maas.gatewayHost }}.
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: {{ .Values.maas.gatewayName }}
+  namespace: {{ .Values.maas.gatewayNamespace }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "6"
+  labels:
+    demo.redhat.com/application: "openclaw-on-openshift"
+spec:
+  host: {{ .Values.maas.gatewayHost | quote }}
+  to:
+    kind: Service
+    name: {{ .Values.maas.gatewayName }}-{{ .Values.maas.gatewayClassName }}
+    weight: 100
+  port:
+    targetPort: 443
+  tls:
+    termination: passthrough
+    insecureEdgeTerminationPolicy: Redirect
 {{- end }}

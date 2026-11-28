@@ -95,7 +95,9 @@ spec:
       type: s3
     tls:
       caName: openshift-service-ca.crt
+  {{- if .Values.storage.className }}
   storageClassName: {{ .Values.storage.className }}
+  {{- end }}
   tenants:
     mode: openshift-logging
   limits:
