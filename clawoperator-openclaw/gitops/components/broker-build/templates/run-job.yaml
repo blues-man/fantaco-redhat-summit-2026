@@ -47,8 +47,14 @@ metadata:
     argocd.argoproj.io/sync-wave: "0"
 rules:
   - apiGroups: ["tekton.dev"]
+    # patch/update as well as create: this hook re-runs, and `oc apply`
+    # against an existing Pipeline is a patch, not a create.
     resources: ["pipelineruns", "pipelines", "taskruns"]
-    verbs: ["get", "list", "create", "watch"]
+    verbs: ["get", "list", "create", "watch", "patch", "update"]
+  - apiGroups: [""]
+    # the Pipeline definition travels as a ConfigMap, see pipeline.yaml
+    resources: ["configmaps"]
+    verbs: ["get", "list"]
   - apiGroups: ["image.openshift.io"]
     resources: ["imagestreams", "imagestreamtags"]
     verbs: ["get", "list"]
@@ -127,16 +133,57 @@ spec:
                 exit 0
               fi
 
-              # The Pipeline comes from git but its CRD comes from an
-              # operator install, so it may not be there on a cold run.
+              # Wait for the Tekton CRDs, then create the Pipeline ourselves
+              # from the broker-build-pipeline ConfigMap.
+              #
+              # The Pipeline used to live in git. Argo cannot apply a
+              # tekton.dev object before the operator registers its CRDs, and
+              # neither sync-wave 5 nor SkipDryRunOnMissingResource was
+              # enough: on cluster-sdglg (2026-11-28) Argo reported the
+              # Pipeline Synced and Healthy while the object did not exist,
+              # this job timed out, no image was built, and session-broker
+              # sat in ImagePullBackOff behind a green Application.
+              #
+              # Waiting here works because this is a PostSync hook that can
+              # actually block. Ask for the CRD by name -- `oc api-resources
+              # | grep` makes oc die of SIGPIPE on the match and, under
+              # pipefail, reports a success as a failure.
+              # Probe the CRD with a NAMESPACED list, not `oc get crd`:
+              # CRDs are cluster-scoped and this hook only has a Role, so
+              # `oc get crd` would fail Forbidden and the loop would spin to
+              # timeout for the wrong reason. A namespaced list of a
+              # registered type returns empty and exits 0; an unregistered
+              # one errors with "server doesn't have a resource type".
               for i in $(seq 1 "$WAIT_POLLS"); do
-                if oc get pipeline broker-build -n "$NS" >/dev/null 2>&1; then break; fi
-                [ "$i" = "1" ] && echo "waiting for the broker-build Pipeline (operator installing)"
+                if oc get pipelines.tekton.dev -n "$NS" >/dev/null 2>&1; then break; fi
+                [ "$i" = "1" ] && echo "waiting for tekton.dev CRDs (Pipelines operator installing)"
+                sleep 15
+              done
+              if ! oc get pipelines.tekton.dev -n "$NS" >/dev/null 2>&1; then
+                echo "ERROR: tekton.dev/pipelines is not a registered type." >&2
+                echo "Is the OpenShift Pipelines operator installed?" >&2
+                exit 1
+              fi
+
+              # The CRD exists but the Tekton webhook may not be serving yet;
+              # a create against a dead webhook fails with a connection error
+              # that reads nothing like "not ready". Retry rather than fail.
+              for i in $(seq 1 "$WAIT_POLLS"); do
+                if oc get configmap broker-build-pipeline -n "$NS" \
+                     -o jsonpath='{.data.pipeline\.yaml}' 2>/dev/null \
+                     | oc apply -n "$NS" -f - >/dev/null 2>&1; then
+                  echo "Pipeline broker-build applied"
+                  break
+                fi
+                [ "$i" = "1" ] && echo "waiting for the Tekton webhook to accept the Pipeline"
                 sleep 15
               done
               if ! oc get pipeline broker-build -n "$NS" >/dev/null 2>&1; then
-                echo "ERROR: Pipeline broker-build never appeared." >&2
-                echo "Is the OpenShift Pipelines operator installed and its CRDs registered?" >&2
+                echo "ERROR: could not create Pipeline broker-build." >&2
+                echo "CRD is present, so this is the Tekton webhook or RBAC." >&2
+                oc get configmap broker-build-pipeline -n "$NS" \
+                  -o jsonpath='{.data.pipeline\.yaml}' 2>/dev/null \
+                  | oc apply -n "$NS" -f - 2>&1 | tail -5 >&2
                 exit 1
               fi
 

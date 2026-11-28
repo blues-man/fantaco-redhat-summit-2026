@@ -72,103 +72,124 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: pipeline
-    namespace: {{ .Values.build.namespace }}
----
-apiVersion: tekton.dev/v1
-kind: Pipeline
+    namespace: {{ .Values.build.namespace }}---
+# The Pipeline ships as a ConfigMap, not as a Tekton object in git.
+#
+# A `kind: Pipeline` in git can only be applied once tekton.dev CRDs are
+# registered, and that happens asynchronously after the Subscription above.
+# sync-wave 5 plus SkipDryRunOnMissingResource was not enough: on
+# cluster-sdglg (2026-11-28) Argo reported the Pipeline Synced and Healthy
+# while `oc get pipeline -n session-broker` returned nothing at all. The
+# build job then timed out on "Pipeline broker-build never appeared", no
+# image was ever built, and session-broker sat in ImagePullBackOff — with
+# the Application still green, so nothing surfaced the failure.
+#
+# A ConfigMap is a core type and always applies. The broker-build-run hook
+# waits for the CRD and then applies this, so the ordering is enforced by
+# something that can actually wait, rather than by sync waves that cannot.
+apiVersion: v1
+kind: ConfigMap
 metadata:
-  name: broker-build
+  name: broker-build-pipeline
   namespace: {{ .Values.build.namespace }}
   annotations:
-    argocd.argoproj.io/sync-wave: "5"
-    # The CRD arrives with the Subscription above.
-    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
-spec:
-  params:
-    - name: archive
-      type: string
-    - name: contextPath
-      type: string
-    - name: containerfile
-      type: string
-    - name: image
-      type: string
-  workspaces:
-    - name: source
-  tasks:
-    - name: fetch
-      workspaces:
-        - name: source
-          workspace: source
+    argocd.argoproj.io/sync-wave: "4"
+  labels:
+    demo.redhat.com/application: "openclaw-on-openshift"
+data:
+  pipeline.yaml: |
+    apiVersion: tekton.dev/v1
+    kind: Pipeline
+    metadata:
+      name: broker-build
+      namespace: {{ .Values.build.namespace }}
+      annotations:
+    spec:
       params:
         - name: archive
-          value: $(params.archive)
-      taskSpec:
-        params:
-          - name: archive
-            type: string
-        workspaces:
-          - name: source
-        steps:
-          - name: fetch
-            image: registry.access.redhat.com/ubi9/ubi-minimal:latest
-            script: |
-              #!/usr/bin/env bash
-              set -uo pipefail
-              # curl+tar rather than git: no git binary needed, and the
-              # archive pins to the same revision Argo is syncing.
-              microdnf -y install tar gzip >/dev/null 2>&1 || true
-              # ~81MB archive; stall-based rather than total-time, see
-              # the same note in components/seat-runtime.
-              if ! curl -sSL --connect-timeout 20 --max-time 900 \
-                     --speed-time 60 --speed-limit 10240 \
-                   -o /tmp/src.tgz "$(params.archive)"; then
-                echo "ERROR: could not fetch $(params.archive)" >&2; exit 1
-              fi
-              tar xzf /tmp/src.tgz -C $(workspaces.source.path) --strip-components=1 || exit 1
-              echo "fetched:"; ls $(workspaces.source.path) | head
-    - name: build
-      runAfter: [fetch]
+          type: string
+        - name: contextPath
+          type: string
+        - name: containerfile
+          type: string
+        - name: image
+          type: string
       workspaces:
         - name: source
-          workspace: source
-      params:
-        - name: contextPath
-          value: $(params.contextPath)
-        - name: containerfile
-          value: $(params.containerfile)
-        - name: image
-          value: $(params.image)
-      taskSpec:
-        params:
-          - name: contextPath
-            type: string
-          - name: containerfile
-            type: string
-          - name: image
-            type: string
-        workspaces:
-          - name: source
-        steps:
-          - name: buildah
-            # registry.access.redhat.com, NOT registry.redhat.io: the
-            # latter is authenticated, and on a cluster whose global
-            # pull secret is absent or stale this fails at ImagePullBackOff,
-            # which reads nothing like a buildah problem.
-            image: registry.access.redhat.com/ubi9/buildah:latest
-            securityContext:
-              capabilities:
-                add: ["SETFCAP"]
-            script: |
-              #!/usr/bin/env bash
-              set -uo pipefail
-              cd "$(workspaces.source.path)/$(params.contextPath)" || exit 1
-              # vfs, because fuse-overlayfs needs privileges this SA
-              # should not have. Slower, and fine for a one-off build.
-              buildah --storage-driver=vfs bud \
-                --format=oci --tls-verify=false \
-                -f "$(params.containerfile)" -t "$(params.image)" . || exit 1
-              buildah --storage-driver=vfs push --tls-verify=false \
-                "$(params.image)" \
-                "docker://$(params.image)" || exit 1
-              echo "pushed $(params.image)"
+      tasks:
+        - name: fetch
+          workspaces:
+            - name: source
+              workspace: source
+          params:
+            - name: archive
+              value: $(params.archive)
+          taskSpec:
+            params:
+              - name: archive
+                type: string
+            workspaces:
+              - name: source
+            steps:
+              - name: fetch
+                image: registry.access.redhat.com/ubi9/ubi-minimal:latest
+                script: |
+                  #!/usr/bin/env bash
+                  set -uo pipefail
+                  # curl+tar rather than git: no git binary needed, and the
+                  # archive pins to the same revision Argo is syncing.
+                  microdnf -y install tar gzip >/dev/null 2>&1 || true
+                  # ~81MB archive; stall-based rather than total-time, see
+                  # the same note in components/seat-runtime.
+                  if ! curl -sSL --connect-timeout 20 --max-time 900 \
+                         --speed-time 60 --speed-limit 10240 \
+                       -o /tmp/src.tgz "$(params.archive)"; then
+                    echo "ERROR: could not fetch $(params.archive)" >&2; exit 1
+                  fi
+                  tar xzf /tmp/src.tgz -C $(workspaces.source.path) --strip-components=1 || exit 1
+                  echo "fetched:"; ls $(workspaces.source.path) | head
+        - name: build
+          runAfter: [fetch]
+          workspaces:
+            - name: source
+              workspace: source
+          params:
+            - name: contextPath
+              value: $(params.contextPath)
+            - name: containerfile
+              value: $(params.containerfile)
+            - name: image
+              value: $(params.image)
+          taskSpec:
+            params:
+              - name: contextPath
+                type: string
+              - name: containerfile
+                type: string
+              - name: image
+                type: string
+            workspaces:
+              - name: source
+            steps:
+              - name: buildah
+                # registry.access.redhat.com, NOT registry.redhat.io: the
+                # latter is authenticated, and on a cluster whose global
+                # pull secret is absent or stale this fails at ImagePullBackOff,
+                # which reads nothing like a buildah problem.
+                image: registry.access.redhat.com/ubi9/buildah:latest
+                securityContext:
+                  capabilities:
+                    add: ["SETFCAP"]
+                script: |
+                  #!/usr/bin/env bash
+                  set -uo pipefail
+                  cd "$(workspaces.source.path)/$(params.contextPath)" || exit 1
+                  # vfs, because fuse-overlayfs needs privileges this SA
+                  # should not have. Slower, and fine for a one-off build.
+                  buildah --storage-driver=vfs bud \
+                    --format=oci --tls-verify=false \
+                    -f "$(params.containerfile)" -t "$(params.image)" . || exit 1
+                  buildah --storage-driver=vfs push --tls-verify=false \
+                    "$(params.image)" \
+                    "docker://$(params.image)" || exit 1
+                  echo "pushed $(params.image)"
