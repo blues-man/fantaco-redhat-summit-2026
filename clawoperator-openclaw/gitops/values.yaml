@@ -306,7 +306,7 @@ maas:
   # no DNS zones, so LoadBalancer leaves the Gateway <pending> forever and the
   # whole MaaS chain — model, key, seat credentials — never comes up.
   # Set ClusterIP there. See components/maas/values.yaml for the full finding.
-  gatewayServiceType: "LoadBalancer"
+  gatewayServiceType: "ClusterIP"
   # A bare OCP cluster has none, and without one the Gateway is accepted
   # but never programmed. Set false to reuse RHOAI's
   # data-science-gateway-class instead.

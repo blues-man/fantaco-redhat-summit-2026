@@ -150,6 +150,12 @@ metadata:
   namespace: {{ .Values.maas.gatewayNamespace }}
   annotations:
     argocd.argoproj.io/sync-wave: "6"
+    # Inference streams outlive HAProxy's 30s default `timeout server`.
+    # passthrough puts HAProxy in TCP mode so `timeout tunnel` (1h) applies
+    # and we are fine today — but that is a side effect of the termination
+    # mode, not a decision. Pin it, so switching to edge/reencrypt later does
+    # not silently start truncating long generations mid-stream.
+    haproxy.router.openshift.io/timeout: {{ .Values.maas.gatewayRouteTimeout | quote }}
   labels:
     demo.redhat.com/application: "openclaw-on-openshift"
 spec:

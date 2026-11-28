@@ -37,7 +37,11 @@ maas:
   #
   # Only keep LoadBalancer if you deliberately want the MaaS gateway off the
   # shared ingress controller — e.g. load high enough to be worth its own LB.
-  gatewayServiceType: "LoadBalancer"
+  gatewayServiceType: "ClusterIP"
+  # Router timeout for the MaaS Route. Generations stream for minutes; the
+  # router's default `timeout server` is 30s. Only used when
+  # gatewayServiceType is ClusterIP (i.e. when we create the Route).
+  gatewayRouteTimeout: "1h"
   # A bare cluster has no GatewayClass. See templates/gateway.yaml.
   createGatewayClass: true
   # Empty means "use the cluster's default ingress certificate", resolved
