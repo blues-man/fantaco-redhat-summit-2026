@@ -364,3 +364,30 @@ so it needs the hook treatment, not a plain manifest.
 plus seats, keys, broker entries and MLflow. Kept out of the repo; recreate from
 this note if lost. The one check that actually matters for the broker is whether
 `oc get pipeline broker-build -n session-broker` returns anything.
+
+## Final state of xwgk5, and the thing to distrust
+
+Left overnight after the storage fix landed:
+
+```
+pending PVCs:   0      <- 93a1980 held; nothing on gp3-csi
+modelrefs:      0
+lokistacks:     0
+claws Ready:    0/2
+broker pods:    0
+unhealthy apps: (none)
+```
+
+**Every Application reported Synced/Healthy with the workloads absent.** Same
+signature as the broker Pipeline earlier — Argo green, object missing — but
+across the whole cluster. Two causes contributed: a sync whose operation was
+force-cleared still marks itself Synced, and resources skipped during a stale
+operation are never reconciled back.
+
+Practical consequence: on this chart, **Application health is not evidence**.
+Check the objects. `verify-cluster.sh` exists precisely because
+`oc get applications` says everything is fine when nothing works.
+
+Whether this converges on its own is unknown — it had not after ~15 minutes
+idle. A clean reorder from `93a1980` remains the honest test, since xwgk5 was
+hand-patched and cannot validate the charts either way.
