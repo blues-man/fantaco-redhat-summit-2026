@@ -1,8 +1,8 @@
 # Handoff: per-user MaaS usage logs — model this in GitOps
 
-Written 2026-11-28 from the scripts side. Fourth note in the series, after
-`HANDOFF-scripts-parity.md`, `HANDOFF-gitops-findings.md` and
-`HANDOFF-rhoai-mlflow-tracing.md`.
+Written 2026-11-28 from the scripts side. Companion to the copy in `fantaco-gitops` (see the box below). The
+`HANDOFF-scripts-parity.md` / `HANDOFF-gitops-findings.md` /
+`HANDOFF-rhoai-mlflow-tracing.md` series lives in that repo, not this one.
 
 Proven on `rosa-wv5l4` (105 seats, RHOAI **3.5.4**, Loki Operator 6.7.0).
 **That cluster has since been deleted**, so everything below is a record of
@@ -29,7 +29,7 @@ is open and ready for review. The relevant files are
 > `broker-refresh` and lacks `seat-identities`; the tracing egress policy lives
 > at `components/seat/templates/tracing-egress.yaml` in rhpds and at
 > `components/tracing/templates/seat-egress.yaml` in fantaco-gitops (a
-> relocation, not a gap — I checked).
+> relocation, not a gap — I checked). **You are reading the rhpds copy.**
 >
 > **Both repos have the identical usage-logs gap** (`usageLogging`,
 > `maas-usage-logs`, `X-MaaS-Key`, `key_name` → 0 files in each), and both
@@ -267,3 +267,100 @@ broken.
    tenancy-proxy, querier, query-frontend). `1x.extra-small` is larger — I did
    not measure it, so size the node budget before enabling it by default. The scripts make it opt-in by being a separate
    script; GitOps has no equivalent unless you gate it.
+
+---
+
+# Addendum 2026-11-29: first GitOps deploy onto RHDP, and what it cost
+
+Two clusters (`cluster-sdglg`, `cluster-xwgk5`), both `platform=BareMetal`
+(CNV), RHOAI 3.5.4. Five chart defects found. Four are fixed and pushed; the
+fifth is described but NOT fixed.
+
+## Verified working on a fresh cluster (xwgk5, unassisted)
+
+These came straight from the chart with no intervention:
+
+- MaaS gateway `ClusterIP` + Route, `Programmed=True`, 1h router timeout
+- `openshift-storage`: one OperatorGroup, **0 Failed CSVs**, no duplicate
+  `mcg-operator` — the namespace-bricking from sdglg did not recur
+- Both tenant orders produced namespaces and `claws-*-broker` Applications
+
+## Fixed and pushed
+
+| commit | defect |
+| --- | --- |
+| `c8b223d` | `storage.className` defaulted to `gp3-csi`; ODF installed twice; gateway on LoadBalancer |
+| `66d762a` | MaaS exposed via Route by default + `haproxy.router.openshift.io/timeout: 1h` |
+| `8a58e06` | broker Tekton Pipeline created by the PostSync hook instead of from git |
+| `93a1980` | **the completion of `c8b223d`** — see below |
+
+### The one that bit twice: fixing an override but not the fallback
+
+`c8b223d` set `storage.className: ""` in `cluster/values.yaml` and made the
+templates omit `storageClassName` when empty. That looked complete and was not.
+When the cluster chart passes an empty value it arrives at the component as
+`storage: {}`, so Helm falls back to the **component's own** default — still
+`gp3-csi` in `components/{observability,maas}/values.yaml`. A freshly ordered
+cluster therefore still produced three Pending PVCs. Fixed in `93a1980`.
+
+Lesson for this chart layout: every value the cluster chart forwards exists in
+**two** places. Changing the cluster default alone is a no-op whenever the
+forwarded value is empty. Grep both.
+
+Still unfixed and latent: `components/odf-mcg/values.yaml` defaults
+`storageClass: "gp3-csi"`. Harmless while `odfMcg.enabled: false`, wrong the
+moment anyone enables it.
+
+## NOT FIXED — the Argo sync deadlock
+
+This is the most important thing in this addendum and it needs a chart change.
+
+`bootstrap-infra-observability` and `-maas` gate their sync on PVC health:
+
+```
+operation startedAt: 00:28:45Z
+operation revision:  8a58e06        <- pinned at operation start
+phase:               Running        <- for 20+ minutes
+message:             waiting for healthy state of /PersistentVolumeClaim/postgresql
+```
+
+A sync waiting for a PVC that **cannot** bind is unrecoverable from git:
+
+- the operation holds the manifests it rendered when it started, so it keeps
+  recreating the bad PVC; pushing a fix changes nothing while it runs
+- `storageClassName` is immutable, so the PVC cannot be corrected in place
+- deleting the PVC does not help — the running operation recreates it stale
+- restarting `openshift-gitops-application-controller` does NOT clear it; the
+  operation is persisted in the Application CR and resumes
+- `oc patch --subresource=status` is rejected; there is no `argocd` CLI on a
+  stock cluster; the apps carry `resources-finalizer.argocd.argoproj.io`, so
+  deleting the Application cascades into its workloads
+
+What did work: `oc patch application <app> --type json -p
+'[{"op":"remove","path":"/operation"}]'` to drop the QUEUED operation, then
+waiting for `.status.operationState.finishedAt` to appear. Note the `phase`
+field goes stale and still reads `Running` after `finishedAt` is set — trust
+`finishedAt`, not `phase`.
+
+Suggested fix: do not gate the sync on PVC health. A PVC that cannot bind is a
+permanent failure, not a slow one, and gating on it converts a one-line values
+error into a cluster that cannot self-heal from git.
+
+## Still unproven
+
+The broker fix (`8a58e06`) has never had a clean run — both clusters stalled on
+storage before the build hook could execute. `Pipeline broker-build` missing,
+no image, `session-broker` in ImagePullBackOff is the symptom to look for.
+
+## Still not modelled
+
+The logging `UIPlugin` (Logs tab). `deploy-logs-loki.sh` §18 creates it; GitOps
+does not, in either repo. Its CRD can take 420s to register after COO installs,
+so it needs the hook treatment, not a plain manifest.
+
+## How to verify next time
+
+`EXPECT_TENANTS=2 ./verify-cluster.sh` — one read-only pass over all five fixes
+plus seats, keys, broker entries and MLflow. Kept out of the repo; recreate from
+this note if lost. The one check that actually matters for the broker is whether
+`oc get pipeline broker-build -n session-broker` returns anything.
