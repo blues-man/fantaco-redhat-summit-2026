@@ -77,7 +77,15 @@ seats:
   namespacePrefix: "agentic-user"
 
 storage:
-  className: "gp3-csi"
+  # Empty = use the cluster's DEFAULT StorageClass; templates omit
+  # storageClassName entirely when this is empty.
+  #
+  # This is the FALLBACK, and it is the one that actually decides. The
+  # cluster chart passes storage.className down, but when that value is
+  # empty it arrives as `storage: {}` and Helm falls back to here. Setting
+  # only the cluster-level default to "" therefore changed nothing: a fresh
+  # cluster-xwgk5 still created 3 PVCs on gp3-csi and they all sat Pending.
+  className: ""
 
 deployer:
   # Seeds the deterministic PostgreSQL password. See templates/database.yaml.
