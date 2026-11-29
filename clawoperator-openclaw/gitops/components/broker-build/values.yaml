@@ -2,8 +2,16 @@ build:
   namespace: "session-broker"
 
   # Where the Containerfile and sources are, inside the repo archive.
+  # NOTE: deliberately different from the rhpds mirror, because the two
+  # repos keep broker-pg in different places. Here it is under
+  # clawoperator-openclaw/; there it is at the repo root.
+  #
+  # revision is the feature branch, NOT main: this fork's main is 47
+  # commits behind upstream and does not contain clawoperator-openclaw
+  # /broker-pg at all. Pointing at main makes the fetch succeed and the
+  # build die on "cd: .../broker-pg: No such file or directory".
   repoUrl: "https://github.com/blues-man/fantaco-redhat-summit-2026"
-  revision: "main"
+  revision: "feat/gitops-openclaw-demo"
   contextPath: "clawoperator-openclaw/broker-pg"
   containerfile: "Containerfile"
 
