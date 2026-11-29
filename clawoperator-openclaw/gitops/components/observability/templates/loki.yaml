@@ -95,9 +95,19 @@ spec:
       type: s3
     tls:
       caName: openshift-service-ca.crt
-  {{- if .Values.storage.className }}
-  storageClassName: {{ .Values.storage.className }}
-  {{- end }}
+  # NOT optional here, unlike every other PVC in this chart. A PVC may omit
+  # storageClassName and get the cluster default; the LokiStack CRD rejects
+  # the object outright:
+  #   LokiStack "logging-loki" is invalid: spec.storageClassName: Required value
+  # which is what happened on cluster-d6vfx once storage.className defaulted
+  # to empty — the OBC bound fine and the LokiStack was simply never created,
+  # so it read as "Loki is missing" rather than "this field is required".
+  #
+  # The chart cannot discover the cluster's default StorageClass: Argo renders
+  # client-side, where Helm `lookup` returns empty. So Loki needs an explicit
+  # value. Fail with a sentence that says what to do, rather than letting the
+  # CRD reject it later.
+  storageClassName: {{ required "observability.loki needs a StorageClass: set storage.className (e.g. ocs-external-storagecluster-ceph-rbd on RHDP, gp3-csi on ROSA). PVCs can fall back to the cluster default but the LokiStack CRD cannot." (.Values.storage.className | default .Values.observability.loki.storageClassName) }}
   tenants:
     mode: openshift-logging
   limits:

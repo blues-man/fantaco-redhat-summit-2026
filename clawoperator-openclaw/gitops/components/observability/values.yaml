@@ -25,6 +25,22 @@ observability:
     # the LokiStack is never created — which presents as "Loki is missing"
     # rather than "the bucket class does not exist". (cluster-sdglg, 2026-11-28)
     obcStorageClass: "openshift-storage.noobaa.io"
+    # Block storage for Loki's own PVCs. Overridden by storage.className
+    # when that is set; must resolve to something non-empty, because the
+    # LokiStack CRD requires spec.storageClassName and rejects the object
+    # without it (unlike a PVC, which may omit it and take the cluster
+    # default).
+    #
+    # Defaulted to the RHDP/CNV class rather than left empty, so the common
+    # case needs no parameter. Confirmed as the default StorageClass on
+    # cluster-sdglg and cluster-d6vfx. ON ROSA THIS IS WRONG — set
+    # storage.className to gp3-csi there, which also feeds every other PVC.
+    #
+    # This is the one provider-specific default left in the chart, and it is
+    # deliberate: Argo renders client-side so Helm `lookup` cannot discover
+    # the cluster default, and a wrong-but-overridable value beats a hard
+    # failure on the platform these charts actually target.
+    storageClassName: "ocs-external-storagecluster-ceph-rbd"
 
   mlflow:
     # The standalone server: the OTLP trace backend for the whole demo.
