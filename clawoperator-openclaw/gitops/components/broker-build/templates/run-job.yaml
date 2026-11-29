@@ -178,7 +178,19 @@ spec:
                 [ "$i" = "1" ] && echo "waiting for the Tekton webhook to accept the Pipeline"
                 sleep 15
               done
-              if ! oc get pipeline broker-build -n "$NS" >/dev/null 2>&1; then
+              # ALWAYS fully qualify tekton.dev here. RHOAI installs Kubeflow
+              # Pipelines, which registers its own namespaced `pipelines` /
+              # kind Pipeline, and the short name resolves to THAT:
+              #   oc get pipeline broker-build
+              #     -> Error: pipelines.pipelines.kubeflow.org "broker-build" not found
+              # while the Tekton object exists perfectly well. On cluster-d6vfx
+              # the apply succeeded, this check then failed, the Job exhausted
+              # its backoff and never created the PipelineRun — so no image was
+              # built and session-broker stayed in ImagePullBackOff.
+              # An unqualified `oc get pipeline` with no name is worse: it
+              # returns Kubeflow's EMPTY LIST and exits 0, which reads as
+              # "Tekton has no Pipeline" and is how this was misdiagnosed.
+              if ! oc get pipelines.tekton.dev broker-build -n "$NS" >/dev/null 2>&1; then
                 echo "ERROR: could not create Pipeline broker-build." >&2
                 echo "CRD is present, so this is the Tekton webhook or RBAC." >&2
                 oc get configmap broker-build-pipeline -n "$NS" \
@@ -229,7 +241,7 @@ spec:
               echo "started PipelineRun ${RUN}"
 
               for i in $(seq 1 "$WAIT_POLLS"); do
-                S=$(oc get pipelinerun "$RUN" -n "$NS" \
+                S=$(oc get pipelineruns.tekton.dev "$RUN" -n "$NS" \
                      -o jsonpath='{.status.conditions[?(@.type=="Succeeded")].status}' 2>/dev/null || true)
                 case "$S" in
                   True)  echo "build succeeded"
@@ -238,7 +250,7 @@ spec:
                          echo "ERROR: run succeeded but no image tag -- did the push target the right registry?" >&2
                          exit 1 ;;
                   False) echo "ERROR: PipelineRun ${RUN} failed:" >&2
-                         oc get pipelinerun "$RUN" -n "$NS" \
+                         oc get pipelineruns.tekton.dev "$RUN" -n "$NS" \
                            -o jsonpath='{.status.conditions[?(@.type=="Succeeded")].message}{"\n"}' >&2
                          exit 1 ;;
                 esac
