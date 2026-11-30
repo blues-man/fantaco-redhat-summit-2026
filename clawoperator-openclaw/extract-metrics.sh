@@ -25,6 +25,10 @@ if [[ -f "$ENV_FILE" ]]; then
 fi
 
 LLM_PROVIDER="${LLM_PROVIDER:-openrouter}"
+# Legacy spelling. "litellm" is what RHDP MaaS runs underneath; it is not
+# a name this demo should use. Still accepted so existing .env files and
+# muscle memory keep working.
+[[ "${LLM_PROVIDER:-}" == "litellm" ]] && LLM_PROVIDER="rhdp-maas"
 
 case "$LLM_PROVIDER" in
   gcp)
@@ -32,7 +36,7 @@ case "$LLM_PROVIDER" in
     OUTPUT_COST_PER_TOKEN="${GEMINI_OUTPUT_COST_PER_TOKEN:-0.000010}"
     PROVIDER_NAME="Gemini 2.5 Pro"
     ;;
-  openrouter|litellm)
+  openrouter|rhdp-maas)
     INPUT_COST_PER_TOKEN="${KIMI_INPUT_COST_PER_TOKEN:-0.00000073}"
     OUTPUT_COST_PER_TOKEN="${KIMI_OUTPUT_COST_PER_TOKEN:-0.00000349}"
     PROVIDER_NAME="Kimi K2.6"

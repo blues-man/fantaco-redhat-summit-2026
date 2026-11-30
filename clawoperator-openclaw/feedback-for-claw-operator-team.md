@@ -123,7 +123,7 @@ Or: auto-detect all Routes targeting the instance Service and add their hostname
 - Registering specific model aliases (e.g., `gemini-2.5-pro`, `qwen3-14b`)
 - Setting a model as primary
 - Configuring context window, context tokens, and max tokens per model
-- LiteLLM proxy model registration
+- RHDP MaaS model registration
 
 **Current workaround:** Scripts patch `openclaw.json` with model configuration:
 ```javascript

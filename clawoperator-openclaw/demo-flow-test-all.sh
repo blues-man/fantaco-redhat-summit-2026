@@ -5,7 +5,7 @@
 # with a concurrency cap, one log file per namespace, live per-namespace
 # progress, and a per-section failure breakdown at the end.
 #
-# All 22 namespaces share a single MaaS/LiteLLM endpoint, so the cap matters:
+# All 22 namespaces share a single RHDP MaaS endpoint, so the cap matters:
 # running 22 concurrent demo flows queues ~22 in-flight completions against one
 # upstream and inflates every per-call latency until the 300s AGENT_TIMEOUT in
 # demo-flow-test.sh starts firing. The default of 6 keeps the endpoint busy

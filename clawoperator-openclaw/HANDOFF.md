@@ -81,14 +81,34 @@ Remove the pin after the event, and remove any pin from a previous cluster.
 `./demo-preflight.sh <n>`. If its gateway is cycling, it is usually transient
 contention — give it two minutes before intervening.
 
-**Attendee says a skill is missing.** Verify what the *agent* can see, not what
-is on disk. The file being present proves nothing:
+**Attendee says a skill is missing.** The file being present proves nothing —
+but **do not ask the agent to list its skills**. That advice used to be here
+and it is wrong: the query returns 15 skills and omits the workspace ones even
+on a perfectly healthy seat, so it manufactures false negatives.
+
+The only reliable check is `skills check`, **run for the agent the UI uses**:
 
 ```bash
 oc exec deployment/instance -n agentic-user<N> -c gateway -- \
-  node /app/dist/index.js --no-color agent --session-id check \
-  --message "List the names of the skills you can use." --json
+  node /app/dist/index.js --no-color skills check --agent main
 ```
+
+Expect `Visible to model: 17` with `platform` and `quote_builder` listed under
+"Ready and visible to model". If `--agent main` shows **15** while
+`--agent default` shows 17, the seat has the undeclared-agent bug: the UI runs
+as `main`, `agents.list` declares only `default`, and an undeclared agent never
+resolves `~/.openclaw/workspace/skills`. Repair the range with
+`./fix-agent-workspace-skills.sh <start> <end>`; `demo-preflight.sh` check 19
+asserts it.
+
+**The model's own explanation is a hallucination — ignore it.** Asked for a
+skill it cannot see, it replies that `/app/skills/quote-builder/SKILL.md` is
+missing. That path has never existed: `/app/skills` holds the image's bundled
+skills, workspace skills live under `~/.openclaw/workspace/skills`. Chasing
+that path wastes an afternoon.
+
+Note the naming: the directory is `quote-builder` (hyphen), the skill id and
+slash-command are `quote_builder` (underscore).
 
 Re-inject with `./6-inject-enterprise-skills.sh <n> <n>` (separate arguments —
 under zsh an unquoted `$range` does not word-split and the script silently falls
@@ -192,7 +212,7 @@ print({k:v for k,v in c.items() if v>1} or "no duplicates")'
 
 **On stage: the MaaS model lives in `models-as-a-service`, not in a seat.**
 
-## RHOAI MLflow: deployed for prompts, but traces still cannot go there
+## RHOAI MLflow: prompts are integrated; OTLP traces work too (see correction below)
 
 **Deployed 2026-11-18 by `./deploy-rhoai-mlflow.sh`.** It backs Gen AI studio's
 prompt registry and nothing else. The standalone MLflow in the `mlflow`
@@ -247,21 +267,73 @@ The CR details, all still true:
 With that it reaches `Available=True`, v3.14.0, at
 `https://mlflow.redhat-ods-applications.svc:8443/mlflow`.
 
-**But there is no OTLP ingestion endpoint.** With a valid bearer token *and* a
-valid workspace, `/mlflow/v1/traces` and `/mlflow/otlp/v1/traces` both return
-`404 ENDPOINT_NOT_FOUND`. An unauthenticated probe returns 401, which looks
-like the route exists — it does not; the auth gate rejects before routing.
-**Do not read a 401 as evidence of a route.** The standalone MLflow 3.12
-accepts OTLP at `/v1/traces` and had ingested 584 traces, so this is an RHOAI
-packaging difference, not a client problem.
+### CORRECTION 2026-11-23: OTLP trace ingestion DOES work. The earlier entry here was wrong.
 
-OpenClaw's `diagnostics-otel` posts OTLP, so it cannot target RHOAI MLflow
-directly. Getting there needs either an OTLP→MLflow-API translator in front,
-or OpenClaw emitting via the MLflow tracing SDK instead of OTLP — a producer
-change, not a dist patch.
+This file previously said *"there is no OTLP ingestion endpoint, do not retry"*.
+**That was wrong**, and the error was in how it was tested, not in the product.
+The earlier probes used the **gateway** host with its `/mlflow` prefix
+(`/mlflow/v1/traces`), which legitimately 404s. OTLP ingest is served by the
+**MLflow Service itself**, on 8443, at the root path `/v1/traces`. Different
+host, different path. One negative probe against the wrong address became a
+documented dead end — don't repeat that.
 
-So the split stands: **prompts go to RHOAI MLflow, traces go to the standalone
-one.** Do not try to consolidate them without building that translator first.
+Proven end to end on rosa-wv5l4 2026-11-23, RHOAI 3.5.3: a real OTLP span
+POSTed to the service returned **HTTP 200** and the trace appeared in the
+workspace. Red Hat documents the pattern in
+`red-hat-data-services/agentic-starter-kits`,
+`agents/openclaw/deployment/docs/mlflow-tracing.md`.
+
+**The endpoint**
+
+```
+POST https://mlflow.redhat-ods-applications.svc:8443/v1/traces
+  Authorization: Bearer <pod ServiceAccount token>
+  X-MLflow-Workspace: <namespace>
+  x-mlflow-experiment-id: <id>
+  Content-Type: application/json      # OTLP/HTTP
+  (TLS trust: /var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt)
+```
+
+**Use the status code as a ladder — each one names the next missing piece:**
+
+| code | meaning |
+| --- | --- |
+| 404 (HTML) | wrong address — you are on the gateway `/mlflow` prefix, not the Service |
+| 400 `Workspace context is required` | endpoint reached; add `X-MLflow-Workspace` |
+| 403 `PERMISSION_DENIED` | workspace accepted; the caller needs the RBAC role |
+| 422 `missing x-mlflow-experiment-id` | RBAC satisfied; add the experiment header |
+| 400 `no spans found` | all headers right; body had no spans |
+| **200** | ingested |
+
+**RBAC: 3.5.3 ships the role, but prefixed.** The starter kit says to create
+`mlflow-integration` because 3.3.1 lacks it. On 3.5.3 it exists as
+**`mlflow-operator-mlflow-integration`** — grant that, do not create a
+duplicate. Bind it to the exporting pod's ServiceAccount.
+
+**Other prerequisites, both already true on this cluster:**
+- MLflow must run with `--enable-workspaces` (the operator sets it by default).
+- The namespace must match `workspaceLabelSelector` — `create-seat-users.sh`
+  already labels every seat.
+
+**The management API is NOT on the Service.** Creating or looking up an
+experiment 404s there; use the gateway instead:
+`https://<gateway>/mlflow/api/2.0/mlflow/experiments/create` with the same
+`X-MLflow-Workspace` header. Ingest on the Service, management on the gateway.
+
+**Known exporter gotcha:** keep `compression: none` on an `otlphttp` exporter —
+gzip makes it return HTTP 400.
+
+**What is still not done.** OpenClaw's `diagnostics-otel` posts OTLP, so it can
+reach this, but it needs a collector in between to attach the bearer token,
+workspace and experiment headers — the collector is not an MLflow SDK client.
+The starter kit uses a per-pod sidecar. At 105 seats a single shared collector
+is more attractive: RHOAI already runs `data-science-collector` in
+`redhat-ods-monitoring` and even ships a
+`data-science-collector-mlflow-trace-export` ClusterRole, but its only exporter
+today is `otlp/tempo`, so an `otlphttp` exporter to MLflow still has to be
+added. Until that is built, the split stands in practice: **prompts in RHOAI
+MLflow, traces in the standalone one** — but it is now a backlog item, not a
+dead end.
 
 ## Seat identities: there are none by default, and on ROSA HCP `oc` cannot add them
 
@@ -317,6 +389,83 @@ Passwords go to `.state/<guid>/seat-users.csv`, mode 600, and the script
 refuses to run if that directory is not gitignored. They are never printed.
 RoleBindings to a username work before the User object exists; users appear in
 `oc get users` only after each one logs in once.
+
+## Seat metrics: after any reset, 45% of seats export nothing until restarted
+
+Measured on rosa-wv5l4 2026-11-21, straight after an audience reset: **55 of
+100 seats had `up=0`** on the gateway scrape. Grafana and the RHOAI dashboards
+were empty for exactly that reason.
+
+The ServiceMonitor `openclaw-gateway` scrapes port **`gateway` (18789)** at
+path `/api/diagnostics/prometheus`. Triage from inside the pod:
+
+```bash
+oc exec deployment/instance -n agentic-user<N> -c gateway -- \
+  node -e 'fetch("http://localhost:18789/api/diagnostics/prometheus").then(r=>console.log(r.status))'
+```
+
+- **401** — healthy. The endpoint exists and wants the bearer token the
+  ServiceMonitor supplies. This is the good answer, not an error.
+- **404** — the plugin is not loaded.
+- no target at all — rejected ServiceMonitor, a different fault.
+
+**Plugins load only at boot**, so after a reset the fix for most seats is
+simply restarting the gateways. That took this fleet from 55/100 to 99/100.
+
+**For the stragglers, `plugins install` alone is not enough — it fails.** The
+documented remedy says to install the plugin, but on seat 60 the package was
+**already on disk** at the same path as a healthy seat, with byte-identical
+config (`/plugins/entries/diagnostics-prometheus = {"enabled": true}`). The
+plain install exits 1 with *"plugin already exists … delete it first"* and
+leaves the seat broken. It was not registered, not missing. What works:
+
+```bash
+oc exec deployment/instance -n agentic-user<N> -c gateway -- \
+  node /app/dist/index.js --no-color plugins install --force \
+  @openclaw/diagnostics-prometheus@2026.6.35
+# then restart the gateway, then re-check: 404 should become 401
+```
+
+**Verify by namespace, and only on a settled fleet.** Count seats with a
+working target, not raw series — restarted pods leave old series at `up=0`
+and the totals stop adding to 100:
+
+```
+max by (namespace) (up{namespace=~"agentic-user.*", job="instance"})
+```
+
+While pods were still cycling this reported 91, then 87, then 90 healthy with
+the membership changing each time. Once settled it read a stable 100/100.
+Wait for `oc get pods -A | grep agentic-user | grep instance- | grep -v Running`
+to be empty first.
+
+**These metrics are activity-driven.** An idle seat exports exactly one
+metric, `openclaw_telemetry_exporter_total`. One agent turn takes it to **37**,
+including `openclaw_model_call_total` and `openclaw_run_completed_total`. So
+an empty dashboard right after a reset is expected, not a fault — drive a few
+seats before concluding anything. `openclaw_model_tokens_total`,
+`openclaw_model_cost_usd_total` and `openclaw_tool_execution_*` produce no
+series on image 2026.6.35, so those Grafana panels stay empty regardless.
+
+**For the demo, the MaaS numbers live in RHOAI**, not Grafana:
+Observe & monitor → Dashboard → **Usage**, fed by `authorized_hits_total` /
+`authorized_calls_total`. The **Models** tab is legitimately empty — it reads
+`kserve_vllm:*` from locally served models and this demo serves none.
+
+## Audience reset: what it does and does not do
+
+Timing on rosa-wv5l4 2026-11-21: **44m38s for 100 seats**, 100 succeeded.
+(The 241-minute figure elsewhere in this file is for 200 seats.)
+
+- It **hard-deletes all MLflow traces** in its tail. Irreversible.
+- It **does not wipe the Loki bucket** on the ODF reference architecture —
+  it prints *"Loki bucket is not on AWS … skipping wipe"* and relies on the
+  3-day retention instead. Audience logs age out rather than being purged.
+- It **no longer touches the per-seat credential secrets** when
+  `.state/<guid>/maas-seat-keys.csv` exists. Verify by digest rather than
+  trusting it: snapshot `shasum` of each `maas-api-key` before and after.
+  **Retry each read** — in a 100-call loop two reads returned empty and were
+  hashed as changes, which looked exactly like a clobber and was not.
 
 ## "The model feels slow" — measured baseline, do not raise an RHDP ticket
 

@@ -317,7 +317,7 @@ export API_KEY=fake
 If using [MaaS](https://maas.apps.prod.rhoai.rh-aiservices-bu.com/admin/applications)
 
 ```bash
-export MODEL_BASE_URL=https://litellm-prod.apps.maas.redhatworkshops.io
+export MODEL_BASE_URL=https://maas-rhdp.apps.maas.redhatworkshops.io
 export API_KEY=your-maas-api-key
 export INFERENCE_MODEL=qwen3-14b
 ```

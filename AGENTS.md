@@ -6,7 +6,7 @@ This file created due to the use of Codex CLI
 
 | | where | model |
 | --- | --- | --- |
-| scripts fleet | `clawoperator-openclaw/*.sh` (branch `main`) | one cluster, N seats, imperative |
+| scripts fleet | `clawoperator-openclaw/*.sh` (also on branch `main`) | one cluster, N seats, imperative |
 | all-in-one GitOps | **this branch** `feat/gitops-openclaw-demo`, `clawoperator-openclaw/gitops` | one cluster, N seats, Argo |
 | tenant GitOps | `rhpds/openclaw-on-openshift-gitops` `main` | one namespace per RHDP order |
 
@@ -22,18 +22,34 @@ changing a default** — `keySecretName` is pinned in FOUR places in this tree
 (`values.yaml`, `components/seat`, `components/seat-keys`,
 `templates/seat-applicationsets.yaml`), one more than rhpds has.
 
+NOTE THIS BRANCH CARRIES BOTH HALVES. The scripts live here too, and the
+all-in-one model runs them ALONGSIDE Argo (`deploy-broker-ocp.sh`,
+`update-broker-ocp.sh`, `audience-reset.sh`). So a name has to match between
+`clawoperator-openclaw/gitops/` and `clawoperator-openclaw/*.sh` on this
+branch, not just across repos. That split is exactly what bit on 30 Nov: the
+chart was renamed to `maas-api-key` while the scripts still wrote
+`litellm-api-key`.
+
+**What the scripts have that neither GitOps tree does** (as of 30 Nov 2026):
+per-key MaaS usage attribution and the log-based usage dashboards
+(`deploy-maas-usage-logs.sh`, `fix-maas-key-attribution.sh` — both GitOps
+trees carry only a `HANDOFF-maas-usage-logs.md`), the GenAI playground, and
+all event-day ops (audience reset, soft reset, skill contest, heartbeat).
+
 ### Direction (30 Nov 2026)
 
 **This tree is the future.** The target is one big all-in-one cluster with
 nodes scaled to the user count; tenant-per-order is retired once an AgnosticV
-item exists that does that scaling.
+item exists that does that scaling. All three are maintained until then.
 
 Multi-cluster was evaluated and rejected. `update-broker-ocp.sh` really does
 support it (`clusters.csv` = `cluster_id,kubeconfig_path`, routes merged into
 one hub broker, `oc cp` + reload from inside the pod, so it never meets the
-`/admin` X-Forwarded-For 403). But it needs a workstation holding a logged-in
-kubeconfig per cluster and a re-run after every seat change — Argo cannot do
-it, so it is not something to hand a presenter.
+`/admin` X-Forwarded-For 403 that blocks external admin calls). But it needs a
+workstation holding a logged-in kubeconfig per cluster and a re-run after
+every seat change — Argo cannot do that step, so it is not something to hand a
+presenter. All clusters would also have to share one `audience.code`, since
+the broker derives the audience from the route hostname `claw-<code>-<user>`.
 
 Sizing, measured on a 10-seat cluster: **12 pods per seat** (per-seat in this
 tree too — the ApplicationSet renders `seat-<n>-fantaco-app` and
@@ -47,6 +63,9 @@ baseline. **Pods bind before CPU or memory**:
 cost: `components.seats.fantacoApp` already exists as a flag — sharing the
 FantaCo backends would drop 9 of the 12 pods, but attendees would then see
 each other's writes.
+
+Note `analyze-cluster-capacity.sh` needs `LC_ALL=C` on an Italian-locale Mac,
+or printf rejects `9.00` as "numero non valido".
 
 ## Deploying the demo — read this first
 
@@ -145,7 +164,7 @@ images referenced by the Helm charts belong to a different demo — leave them.
 ## Pending OpenClaw Cluster Expansion
 - When the user reconnects this workspace to one or two new OpenShift clusters, carry out the OCP + ODF add-a-cluster runbook in `clawoperator-openclaw/QUICKSTART.md`, Section E. The user has already asked for the deployment and broker sync; do not stop after describing the steps.
 - The existing 50-user cluster and shared `session-broker` are on GUID `jzsjx`. Each new cluster needs its own `agentic-user1` through `agentic-user50` namespaces and users, operator, Loki on ODF, Grafana, MLflow, Langfuse, OpenClaw instances, and quotas. Do not deploy another broker on a new cluster.
-- The root `.env` is local and gitignored. It is configured for `SITE_NAME=ocp`, `LOKI_OBJECT_STORE=odf`, and LiteLLM model `qwen3-235b-bedrock`; verify its settings and cluster credentials before running scripts. Never copy its API token into tracked files or tool output.
+- The root `.env` is local and gitignored. It is configured for `SITE_NAME=ocp`, `LOKI_OBJECT_STORE=odf`, and RHDP MaaS model `qwen3-235b-bedrock`; verify its settings and cluster credentials before running scripts. Never copy its API token into tracked files or tool output.
 - Put the existing and new GUIDs with absolute, logged-in kubeconfig paths into the gitignored `clawoperator-openclaw/clusters.csv` (see `clusters.csv.example`). After setting `KUBECONFIG` back to the broker cluster, run `update-broker-ocp.sh --rotate-status-key`, then `demo-preflight.sh --site ocp 1 50` and `demo-urls.sh --site ocp`. Do not use `--reset` when adding capacity; it wipes assignments.
 - Confirm live cluster identity and prerequisites before mutations, and use the actual new GUIDs supplied by the new API hostnames. The runbook has the exact per-cluster command order and explains that broker reload preserves existing assignments.
 

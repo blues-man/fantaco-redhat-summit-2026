@@ -1467,7 +1467,7 @@ metadata:
     app: fantaco-sales-policy-search
 data:
   DATABASE_URL: "postgresql://rag_user:rag_pass@fantaco-sales-policy-search-db:5432/fantaco_sales_policy"
-  LLM_API_BASE_URL: "http://litellm-service:4000/v1"
+  LLM_API_BASE_URL: "http://maas-service:4000/v1"
   LLM_MODEL_NAME: "qwen3-14b"
   EMBEDDING_MODEL: "nomic-ai/nomic-embed-text-v1.5"
   CHUNK_SIZE: "1000"

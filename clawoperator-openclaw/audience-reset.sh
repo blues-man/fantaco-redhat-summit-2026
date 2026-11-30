@@ -33,6 +33,31 @@ if [[ -z "$CLUSTER_GUID" ]]; then
   echo "Error: could not extract cluster GUID from 'oc whoami --show-server'" >&2
   exit 1
 fi
+# ── Per-seat MaaS keys supersede the single $LLM_API_KEY ──────────────
+#
+# This script used to write `maas-api-key` in EVERY namespace from one
+# $LLM_API_KEY in .env. That predates per-seat minting and is now actively
+# destructive: on rosa-wv5l4 the .env value was a downstream key that matched
+# none of the 100 seats AND had been revoked, so a reset would have replaced
+# 100 working distinct keys with one dead one — seats would come back 403 with
+# nothing reporting it, and the MaaS Usage dashboard would collapse to a
+# single user.
+#
+# Per-seat keys are minted by `maas-mint-seat-keys.sh --as-seat` into
+# .state/<guid>/maas-seat-keys.csv and written by set-user-api-keys.sh. When
+# that CSV exists, this script must not touch the credential secrets at all.
+# Counted with awk, NOT grep. BSD grep on macOS mishandles the negated
+# bracket expression here: `grep -c '^[^,]*,sk-'` returns 0 for a line that
+# plainly matches and a nonsensical 50 for this 100-row file, while awk
+# returns 100 every time. This guard failing open means overwriting every
+# seat's key, so it must not depend on that.
+SEAT_KEYS_CSV="${SCRIPT_DIR}/.state/${CLUSTER_GUID}/maas-seat-keys.csv"
+PER_SEAT_KEYS=0
+if [[ -f "$SEAT_KEYS_CSV" ]]; then
+  SEAT_KEY_ROWS=$(awk -F, 'NR>1 && $2 ~ /^sk-/' "$SEAT_KEYS_CSV" 2>/dev/null | wc -l | tr -d ' ')
+  [[ "${SEAT_KEY_ROWS:-0}" -gt 0 ]] && PER_SEAT_KEYS=1
+fi
+
 ENV_FILE="${SCRIPT_DIR}/../.env"
 HELM_DIR="${SCRIPT_DIR}/../helm"
 SKILLS_DIR="${SCRIPT_DIR}/../claw_skills"
@@ -75,6 +100,10 @@ if [[ -f "$LANGFUSE_STATE" ]]; then
   LANGFUSE_SECRET_KEY="${INIT_SECRET_KEY:-}"
 fi
 LLM_PROVIDER="${LLM_PROVIDER:-}"
+# Legacy spelling. "litellm" is what RHDP MaaS runs underneath; it is not
+# a name this demo should use. Still accepted so existing .env files and
+# muscle memory keep working.
+[[ "${LLM_PROVIDER:-}" == "litellm" ]] && LLM_PROVIDER="rhdp-maas"
 STUDENT_OPENCLAW_PASSWORD="${STUDENT_OPENCLAW_PASSWORD:-}"
 
 # ── Helper: wait for gateway to be exec-ready ──────────────────────
@@ -323,15 +352,15 @@ done
 
 # Build credentials YAML based on provider (used by both new and existing CR paths)
 build_claw_credentials_yaml() {
-  case "${LLM_PROVIDER:-litellm}" in
-    litellm)
+  case "${LLM_PROVIDER:-rhdp-maas}" in
+    rhdp-maas)
       local domain
       domain=$(echo "${LLM_API_BASE_URL:-}" | sed -E 's|^https?://||' | sed 's|/.*||')
       cat <<CRED
-    - name: litellm
+    - name: maas
       type: bearer
       secretRef:
-        - name: litellm-api-key
+        - name: maas-api-key
           key: api-key
       domain: ${domain}
 CRED
@@ -403,12 +432,12 @@ CRED
 }
 
 CLAW_MODEL_YAML=""
-if [[ "${LLM_PROVIDER:-litellm}" == "litellm" && -n "${LLM_MODEL_NAME:-}" ]]; then
+if [[ "${LLM_PROVIDER:-rhdp-maas}" == "rhdp-maas" && -n "${LLM_MODEL_NAME:-}" ]]; then
   CLAW_MODEL_YAML=$(cat <<MODEL
   customProviders:
     - name: openai
       baseUrl: ${LLM_API_BASE_URL}
-      credentialRef: litellm
+      credentialRef: maas
       api: openai-completions
       models:
         - name: ${LLM_MODEL_NAME}
@@ -433,19 +462,51 @@ if [[ ${#MISSING_NS[@]} -gt 0 ]]; then
   CLAW_CREDENTIALS_YAML=$(build_claw_credentials_yaml)
 
   # Determine secret name and value
-  case "${LLM_PROVIDER:-litellm}" in
-    litellm)    CLAW_SECRET_NAME="litellm-api-key";    CLAW_SECRET_KEY="api-key"; CLAW_SECRET_VALUE="${LLM_API_KEY:-}" ;;
+  case "${LLM_PROVIDER:-rhdp-maas}" in
+    rhdp-maas)    CLAW_SECRET_NAME="maas-api-key";    CLAW_SECRET_KEY="api-key"; CLAW_SECRET_VALUE="${LLM_API_KEY:-}" ;;
     anthropic)  CLAW_SECRET_NAME="anthropic-api-key";   CLAW_SECRET_KEY="api-key"; CLAW_SECRET_VALUE="${ANTHROPIC_API_KEY:-}" ;;
     openai)     CLAW_SECRET_NAME="openai-api-key";      CLAW_SECRET_KEY="api-key"; CLAW_SECRET_VALUE="${OPENAI_API_KEY:-}" ;;
     gcp)        CLAW_SECRET_NAME="gcp-service-account";  CLAW_SECRET_KEY="" ;;
     openrouter) CLAW_SECRET_NAME="openrouter-api-key";   CLAW_SECRET_KEY="api-key"; CLAW_SECRET_VALUE="${OPENROUTER_API_KEY:-}" ;;
   esac
 
+  # A NEW seat must have a credential before its Claw CR can start. With
+  # per-seat keys in use this script deliberately writes none, so mint first or
+  # the operator parks every new seat at
+  #   CredentialsResolved=False  Secret "maas-api-key" not found
+  # with zero pods. Measured on rosa-wv5l4 2026-11-21: `--expand 101 105`
+  # produced 5 namespaces and 0 running pods for exactly this reason. Fail here
+  # with the fix rather than create seats that can never become Ready.
+  if [[ "$PER_SEAT_KEYS" == 1 ]]; then
+    NEED_KEYS=()
+    for NS in "${MISSING_NS[@]}"; do
+      oc get secret "$CLAW_SECRET_NAME" -n "$NS" >/dev/null 2>&1 || NEED_KEYS+=("$NS")
+    done
+    if [[ ${#NEED_KEYS[@]} -gt 0 ]]; then
+      FIRST_N="${NEED_KEYS[0]//[!0-9]/}"
+      LAST_N="${NEED_KEYS[${#NEED_KEYS[@]}-1]//[!0-9]/}"
+      echo "" >&2
+      echo -e "${RED}Error:${RESET} ${#NEED_KEYS[@]} new namespace(s) have no ${CLAW_SECRET_NAME}," >&2
+      echo "and per-seat keys are in use, so this script will not invent one." >&2
+      echo "Their Claw CRs would never become Ready. Mint first, then re-run:" >&2
+      echo "" >&2
+      echo "    ./maas-mint-seat-keys.sh --as-seat --apply ${FIRST_N} ${LAST_N}" >&2
+      echo "" >&2
+      echo "(--as-seat needs those seat identities to exist — see create-seat-users.sh)" >&2
+      exit 1
+    fi
+  fi
+
   for NS in "${MISSING_NS[@]}"; do
     echo -e "  ${CYAN}${NS}${RESET}: Creating secrets + Claw CR..."
 
-    # Create API key secret
-    if [[ "${LLM_PROVIDER:-litellm}" == "gcp" ]]; then
+    # Create API key secret. Skipped entirely when per-seat keys are in use —
+    # a NEW seat has no key yet and writing the shared one would both break
+    # attribution and risk planting a revoked key. Mint for the new range with
+    # ./maas-mint-seat-keys.sh --as-seat --apply <start> <end> afterwards.
+    if [[ "$PER_SEAT_KEYS" == 1 ]]; then
+      echo -e "    ${YELLOW}per-seat keys in use — not writing ${CLAW_SECRET_NAME}${RESET}"
+    elif [[ "${LLM_PROVIDER:-rhdp-maas}" == "gcp" ]]; then
       oc create secret generic "$CLAW_SECRET_NAME" \
         --from-file=sa-key.json="${GOOGLE_APPLICATION_CREDENTIALS:-}" \
         -n "$NS" --dry-run=client -o yaml | oc apply -f -
@@ -514,8 +575,8 @@ if [[ ${#EXISTING_NS[@]} -gt 0 ]]; then
 
   CLAW_CREDENTIALS_YAML=${CLAW_CREDENTIALS_YAML:-$(build_claw_credentials_yaml)}
 
-  case "${LLM_PROVIDER:-litellm}" in
-    litellm)    CLAW_SECRET_NAME="litellm-api-key";    CLAW_SECRET_VALUE="${LLM_API_KEY:-}" ;;
+  case "${LLM_PROVIDER:-rhdp-maas}" in
+    rhdp-maas)    CLAW_SECRET_NAME="maas-api-key";    CLAW_SECRET_VALUE="${LLM_API_KEY:-}" ;;
     anthropic)  CLAW_SECRET_NAME="anthropic-api-key";   CLAW_SECRET_VALUE="${ANTHROPIC_API_KEY:-}" ;;
     openai)     CLAW_SECRET_NAME="openai-api-key";      CLAW_SECRET_VALUE="${OPENAI_API_KEY:-}" ;;
     gcp)        CLAW_SECRET_NAME="gcp-service-account";  CLAW_SECRET_VALUE="" ;;
@@ -524,8 +585,13 @@ if [[ ${#EXISTING_NS[@]} -gt 0 ]]; then
 
   echo "  Patching existing CRs (auth + credentials)..."
   for NS in "${EXISTING_NS[@]}"; do
-    # Ensure API key secret is current
-    if [[ "${LLM_PROVIDER:-litellm}" == "gcp" ]]; then
+    # Ensure API key secret is current. NOT when per-seat keys are in use:
+    # each namespace already holds its own distinct minted key, and
+    # overwriting them all with one $LLM_API_KEY is the bug described at the
+    # top of this file.
+    if [[ "$PER_SEAT_KEYS" == 1 ]]; then
+      :
+    elif [[ "${LLM_PROVIDER:-rhdp-maas}" == "gcp" ]]; then
       oc create secret generic "$CLAW_SECRET_NAME" \
         --from-file=sa-key.json="${GOOGLE_APPLICATION_CREDENTIALS:-}" \
         -n "$NS" --dry-run=client -o yaml | oc apply -f - >/dev/null
@@ -544,7 +610,7 @@ if [[ ${#EXISTING_NS[@]} -gt 0 ]]; then
         -n "$NS" --dry-run=client -o yaml | oc apply -f - >/dev/null
     fi
 
-    # Patch auth mode + credentials (includes domain for litellm)
+    # Patch auth mode + credentials (includes domain for RHDP MaaS)
     oc apply -n "$NS" -f - <<EOF
 apiVersion: claw.sandbox.redhat.com/v1alpha1
 kind: Claw
@@ -620,6 +686,25 @@ if [[ -n "$MLFLOW_ROUTE" ]]; then
   OTEL_ENDPOINT="${MLFLOW_INTERNAL_URL}/v1/traces"
   OTEL_HEADERS="x-mlflow-experiment-id=${EXPERIMENT_ID}"
   OTEL_INTERNAL_URL="${MLFLOW_INTERNAL_URL}"
+fi
+
+# ── Prefer RHOAI MLflow when the trace collector is deployed ──────────
+#
+# RHOAI MLflow needs a bearer token over TLS, and the gateway container has
+# automountServiceAccountToken off — no SA token, no service-ca.crt — so it
+# can never authenticate directly. The collector in openclaw-tracing holds the
+# credential and adds X-MLflow-Workspace and x-mlflow-experiment-id, so seats
+# just post plain OTLP to it and need no headers of their own.
+#
+# Deploy it with operator-patches/openclaw-mlflow-trace-collector.yaml. If it
+# is absent this falls back to the standalone community MLflow, so a cluster
+# without it behaves exactly as before.
+TRACE_COLLECTOR_NS="${TRACE_COLLECTOR_NS:-openclaw-tracing}"
+if oc get svc openclaw-mlflow-collector -n "$TRACE_COLLECTOR_NS" >/dev/null 2>&1; then
+  OTEL_BACKEND="RHOAI MLflow (via collector)"
+  OTEL_ENDPOINT="http://openclaw-mlflow-collector.${TRACE_COLLECTOR_NS}.svc:4318/v1/traces"
+  OTEL_HEADERS=""
+  OTEL_INTERNAL_URL="http://openclaw-mlflow-collector.${TRACE_COLLECTOR_NS}.svc:4318"
 fi
 
 # Save MLflow OTEL values (diagnostics-otel always targets MLflow when available)
@@ -1162,6 +1247,38 @@ spec:
     ports:
     - port: 5000
       protocol: TCP
+NETPOL_EOF
+  fi
+
+  # Egress to the RHOAI trace collector, when it is deployed.
+  #
+  # This selects the GATEWAY (app=claw) because the OTLP exporter opens the
+  # connection itself — it does NOT go through instance-proxy, even though
+  # HTTP_PROXY is set in that container. The proof is the policy above: the
+  # standalone MLflow has never been in the proxy allowlist yet has always
+  # received traces. Probing with Node `fetch` suggests otherwise, because
+  # fetch honours HTTP_PROXY and the exporter does not.
+  if oc get svc openclaw-mlflow-collector -n "${TRACE_COLLECTOR_NS:-openclaw-tracing}" >/dev/null 2>&1; then
+    oc apply -n "$NS" -f - <<NETPOL_EOF 2>/dev/null
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-instance-to-trace-collector
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values: ["claw", "claw-proxy"]
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ${TRACE_COLLECTOR_NS:-openclaw-tracing}
+      ports:
+        - {port: 4318, protocol: TCP}
+        - {port: 4317, protocol: TCP}
 NETPOL_EOF
   fi
   oc delete networkpolicy allow-instance-to-langfuse -n "$NS" 2>/dev/null || true

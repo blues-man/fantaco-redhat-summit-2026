@@ -268,7 +268,7 @@ if [ "$MODE" = verify ]; then
   for i in $(seq "$START" "$END"); do
     ns="${NAMESPACE_PREFIX}${i}"
     want=$(awk -F, -v n="$ns" -v b="$i" '$1==n||$1==b{print $2}' "$CSV" | head -1)
-    have=$(oc get secret litellm-api-key -n "$ns" -o jsonpath='{.data.api-key}' 2>/dev/null | base64 -d 2>/dev/null)
+    have=$(oc get secret maas-api-key -n "$ns" -o jsonpath='{.data.api-key}' 2>/dev/null | base64 -d 2>/dev/null)
     if   [ -z "$want" ]; then miss=$((miss+1))
     elif [ "$want" = "$have" ]; then match=$((match+1))
     else diff=$((diff+1)); fi

@@ -218,7 +218,7 @@ fi
 # ------------------------------------------------- write the cluster's own
 # LLM_API_BASE_URL and LLM_MODEL_NAME are CLUSTER-SPECIFIC and nothing else
 # derives them. A fresh clone inherits whatever was in .env.example (an RHDP
-# LiteLLM URL), the seats then point at the wrong endpoint, and it surfaces as
+# RHDP MaaS URL), the seats then point at the wrong endpoint, and it surfaces as
 # "the agent cannot reach the model" rather than as a config error.
 # audience-reset.sh also derives the proxy allowlist domain from this value, so
 # a stale entry silently misconfigures egress too.
@@ -233,7 +233,7 @@ import re, sys, pathlib
 env, base, model = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 text = env.read_text(encoding="utf-8")
 for key, val in (("LLM_API_BASE_URL", base), ("LLM_MODEL_NAME", model),
-                 ("LLM_PROVIDER", "litellm")):
+                 ("LLM_PROVIDER", "rhdp-maas")):
     pat = re.compile(rf"^{key}=.*$", re.M)
     if pat.search(text):
         if pat.search(text).group(0) == f"{key}={val}":

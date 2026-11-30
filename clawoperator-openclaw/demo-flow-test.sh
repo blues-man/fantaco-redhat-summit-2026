@@ -757,7 +757,7 @@ if echo "$MODEL_TEST" | grep -q "404 status code.*model_not_found"; then
   echo "This usually means:"
   echo "  1. The LLM API key was recently rotated to a different model"
   echo "  2. The model name in .env needs to be updated"
-  echo "  3. The LiteLLM/OpenRouter endpoint doesn't have this model"
+  echo "  3. The RHDP MaaS / OpenRouter endpoint doesn't have this model"
   echo ""
   echo "Cannot proceed with demo flow test until model is working."
   exit 1

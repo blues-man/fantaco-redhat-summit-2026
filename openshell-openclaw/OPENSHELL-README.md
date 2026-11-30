@@ -200,7 +200,7 @@ Set `LLM_PROVIDER` before running steps 1-3. All scripts source `provider-config
 
 **vLLM additional env vars:**
 - `VLLM_MODEL` — model name (default: `qwen3-14b`)
-- `VLLM_BASE_URL` — API base URL (default: `https://litellm-prod.apps.maas.redhatworkshops.io/v1`)
+- `VLLM_BASE_URL` — API base URL (default: `https://maas-rhdp.apps.maas.redhatworkshops.io/v1`)
 
 **Example — switching to vLLM:**
 
@@ -208,7 +208,7 @@ Set `LLM_PROVIDER` before running steps 1-3. All scripts source `provider-config
 export LLM_PROVIDER=vllm
 export VLLM_API_KEY=<key>
 export VLLM_MODEL=qwen3-14b
-export VLLM_BASE_URL=https://litellm-prod.apps.maas.redhatworkshops.io/v1
+export VLLM_BASE_URL=https://maas-rhdp.apps.maas.redhatworkshops.io/v1
 ./1-install-openshell.sh        # installs + creates the vllm provider
 ./2-openshell-status.sh         # verify gateway health (optional)
 ./3-deploy-openclaw-sandbox.sh  # deploys with --provider vllm

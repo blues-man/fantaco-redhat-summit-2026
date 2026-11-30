@@ -40,12 +40,16 @@ if [[ -f "$ENV_FILE" ]]; then
   source "$ENV_FILE"
 fi
 LLM_PROVIDER="${LLM_PROVIDER:-}"
+# Legacy spelling. "litellm" is what RHDP MaaS runs underneath; it is not
+# a name this demo should use. Still accepted so existing .env files and
+# muscle memory keep working.
+[[ "${LLM_PROVIDER:-}" == "litellm" ]] && LLM_PROVIDER="rhdp-maas"
 
 # Determine expected model key from .env
 EXPECTED_MODEL=""
 if [[ "$LLM_PROVIDER" == "gcp" && -n "${GEMINI_MODEL:-}" ]]; then
   EXPECTED_MODEL="google/${GEMINI_MODEL}"
-elif [[ "$LLM_PROVIDER" == "litellm" && -n "${LLM_MODEL_NAME:-}" ]]; then
+elif [[ "$LLM_PROVIDER" == "rhdp-maas" && -n "${LLM_MODEL_NAME:-}" ]]; then
   EXPECTED_MODEL="openai/${LLM_MODEL_NAME}"
 elif [[ "$LLM_PROVIDER" == "openrouter" && -n "${OPENROUTER_MODEL:-}" ]]; then
   EXPECTED_MODEL="openai/${OPENROUTER_MODEL}"
@@ -628,6 +632,34 @@ except: pass
         _check_pass "Seeded skill present (${SEEDED_SKILL})"
       else
         _check_fail "Seeded skill MISSING (${SEEDED_SKILL}) — repair with ./6-inject-enterprise-skills.sh ${NS##*user} ${NS##*user}"
+      fi
+
+      # 19. The skill is visible to the agent the UI actually runs as.
+      #
+      # Check 18 above is NOT sufficient, and this is how a broken /quote
+      # reached a user on 2026-11-23 with preflight green. The file was present
+      # and correct; the UI still could not use the skill, because the gateway
+      # UI runs as agent `main` while `agents.list` declared only `default`.
+      # An undeclared agent never resolves ~/.openclaw/workspace/skills:
+      #   skills check --agent default -> Visible to model: 17
+      #   skills check --agent main    -> Visible to model: 15
+      #
+      # The failure surfaces as a HALLUCINATION, not an error — the model says
+      # the skill's file is missing and invents a path under /app/skills that
+      # has never existed. Do not trust the model's own account.
+      #
+      # Do NOT verify by asking the agent to list its skills either: that also
+      # returns 15 on a healthy seat and omits the workspace ones. Only
+      # `skills check --agent <id>` is reliable. Repair with
+      # ./fix-agent-workspace-skills.sh
+      SKILL_ID="${PREFLIGHT_SEEDED_SKILL_ID:-quote_builder}"
+      UI_AGENT="${PREFLIGHT_UI_AGENT:-main}"
+      if oc exec deployment/instance -n "$NS" -c gateway -- \
+           node /app/dist/index.js --no-color skills check --agent "$UI_AGENT" 2>/dev/null \
+           | grep -q "$SKILL_ID"; then
+        _check_pass "Seeded skill usable by the UI agent '${UI_AGENT}' (${SKILL_ID})"
+      else
+        _check_fail "Seeded skill NOT visible to agent '${UI_AGENT}' — run ./fix-agent-workspace-skills.sh ${NS##*user} ${NS##*user}"
       fi
 
       # ── Per-namespace summary ──

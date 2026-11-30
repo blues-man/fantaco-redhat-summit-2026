@@ -5,9 +5,9 @@
 # placeholder and the egress proxy (instance-proxy) injects the real bearer on
 # the way out. That bearer comes from exactly one place per namespace —
 #
-#   Secret litellm-api-key (key: api-key)
-#     └─ Claw CR spec.credentials[name=litellm].secretRef
-#          └─ operator reconciles → Deployment/instance-proxy env CRED_LITELLM
+#   Secret maas-api-key (key: api-key)
+#     └─ Claw CR spec.credentials[name=maas].secretRef
+#          └─ operator reconciles → Deployment/instance-proxy env CRED_MAAS
 #               (as a secretKeyRef, never a literal)
 #
 # so a per-user token is just a different value in each namespace's Secret plus a
@@ -54,7 +54,7 @@ BOLD='\033[1m'
 DIM='\033[2m'
 RESET='\033[0m'
 
-SECRET_NAME="litellm-api-key"
+SECRET_NAME="maas-api-key"
 SECRET_KEY="api-key"
 
 # ── Argument parsing ──────────────────────────────────────────────────
@@ -379,7 +379,7 @@ done
 echo ""
 
 # ── Restart proxies ───────────────────────────────────────────────────
-# Only the namespaces whose token actually changed: CRED_LITELLM is injected
+# Only the namespaces whose token actually changed: CRED_MAAS is injected
 # from the Secret at pod start, so a running proxy keeps serving the old token
 # until it is replaced — but restarting an unchanged one is pure churn.
 if (( ${#CHANGED_NS[@]} == 0 )); then
