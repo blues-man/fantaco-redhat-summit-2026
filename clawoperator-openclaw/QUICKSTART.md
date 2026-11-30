@@ -315,7 +315,7 @@ then combines their audience routes into one pool; do not run
 
 ### 1. Prepare each new OCP + ODF cluster
 
-Have a separate, logged-in kubeconfig for each cluster and provision `agentic-user1` through `agentic-user50` namespaces and user accounts first. Use the root `../.env` with `SITE_NAME=ocp`, `LOKI_OBJECT_STORE=odf`, and the intended LiteLLM model, URL, and API token. The ODF cluster needs the NooBaa StorageClass and ObjectBucketClaim CRD described in Section A. The operator checkout at `../../claw-operator` (or `CLAW_OPERATOR_HOME`) and tools required by Section A must be available where you run these commands.
+Have a separate, logged-in kubeconfig for each cluster and provision `agentic-user1` through `agentic-user50` namespaces and user accounts first. Use the root `../.env` with `SITE_NAME=ocp`, `LOKI_OBJECT_STORE=odf`, and the intended RHDP MaaS model, URL, and API token. The ODF cluster needs the NooBaa StorageClass and ObjectBucketClaim CRD described in Section A. The operator checkout at `../../claw-operator` (or `CLAW_OPERATOR_HOME`) and tools required by Section A must be available where you run these commands.
 
 From `clawoperator-openclaw`, point `KUBECONFIG` at the **new** cluster and run Section A's per-cluster phases only:
 

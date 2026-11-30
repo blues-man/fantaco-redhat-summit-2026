@@ -35,7 +35,7 @@ if [[ -z "$CLUSTER_GUID" ]]; then
 fi
 # ── Per-seat MaaS keys supersede the single $LLM_API_KEY ──────────────
 #
-# This script used to write `litellm-api-key` in EVERY namespace from one
+# This script used to write `maas-api-key` in EVERY namespace from one
 # $LLM_API_KEY in .env. That predates per-seat minting and is now actively
 # destructive: on rosa-wv5l4 the .env value was a downstream key that matched
 # none of the 100 seats AND had been revoked, so a reset would have replaced
@@ -100,6 +100,10 @@ if [[ -f "$LANGFUSE_STATE" ]]; then
   LANGFUSE_SECRET_KEY="${INIT_SECRET_KEY:-}"
 fi
 LLM_PROVIDER="${LLM_PROVIDER:-}"
+# Legacy spelling. "litellm" is what RHDP MaaS runs underneath; it is not
+# a name this demo should use. Still accepted so existing .env files and
+# muscle memory keep working.
+[[ "${LLM_PROVIDER:-}" == "litellm" ]] && LLM_PROVIDER="rhdp-maas"
 STUDENT_OPENCLAW_PASSWORD="${STUDENT_OPENCLAW_PASSWORD:-}"
 
 # ── Helper: wait for gateway to be exec-ready ──────────────────────
@@ -348,15 +352,15 @@ done
 
 # Build credentials YAML based on provider (used by both new and existing CR paths)
 build_claw_credentials_yaml() {
-  case "${LLM_PROVIDER:-litellm}" in
-    litellm)
+  case "${LLM_PROVIDER:-rhdp-maas}" in
+    rhdp-maas)
       local domain
       domain=$(echo "${LLM_API_BASE_URL:-}" | sed -E 's|^https?://||' | sed 's|/.*||')
       cat <<CRED
-    - name: litellm
+    - name: maas
       type: bearer
       secretRef:
-        - name: litellm-api-key
+        - name: maas-api-key
           key: api-key
       domain: ${domain}
 CRED
@@ -428,12 +432,12 @@ CRED
 }
 
 CLAW_MODEL_YAML=""
-if [[ "${LLM_PROVIDER:-litellm}" == "litellm" && -n "${LLM_MODEL_NAME:-}" ]]; then
+if [[ "${LLM_PROVIDER:-rhdp-maas}" == "rhdp-maas" && -n "${LLM_MODEL_NAME:-}" ]]; then
   CLAW_MODEL_YAML=$(cat <<MODEL
   customProviders:
     - name: openai
       baseUrl: ${LLM_API_BASE_URL}
-      credentialRef: litellm
+      credentialRef: maas
       api: openai-completions
       models:
         - name: ${LLM_MODEL_NAME}
@@ -458,8 +462,8 @@ if [[ ${#MISSING_NS[@]} -gt 0 ]]; then
   CLAW_CREDENTIALS_YAML=$(build_claw_credentials_yaml)
 
   # Determine secret name and value
-  case "${LLM_PROVIDER:-litellm}" in
-    litellm)    CLAW_SECRET_NAME="litellm-api-key";    CLAW_SECRET_KEY="api-key"; CLAW_SECRET_VALUE="${LLM_API_KEY:-}" ;;
+  case "${LLM_PROVIDER:-rhdp-maas}" in
+    rhdp-maas)    CLAW_SECRET_NAME="maas-api-key";    CLAW_SECRET_KEY="api-key"; CLAW_SECRET_VALUE="${LLM_API_KEY:-}" ;;
     anthropic)  CLAW_SECRET_NAME="anthropic-api-key";   CLAW_SECRET_KEY="api-key"; CLAW_SECRET_VALUE="${ANTHROPIC_API_KEY:-}" ;;
     openai)     CLAW_SECRET_NAME="openai-api-key";      CLAW_SECRET_KEY="api-key"; CLAW_SECRET_VALUE="${OPENAI_API_KEY:-}" ;;
     gcp)        CLAW_SECRET_NAME="gcp-service-account";  CLAW_SECRET_KEY="" ;;
@@ -469,7 +473,7 @@ if [[ ${#MISSING_NS[@]} -gt 0 ]]; then
   # A NEW seat must have a credential before its Claw CR can start. With
   # per-seat keys in use this script deliberately writes none, so mint first or
   # the operator parks every new seat at
-  #   CredentialsResolved=False  Secret "litellm-api-key" not found
+  #   CredentialsResolved=False  Secret "maas-api-key" not found
   # with zero pods. Measured on rosa-wv5l4 2026-11-21: `--expand 101 105`
   # produced 5 namespaces and 0 running pods for exactly this reason. Fail here
   # with the fix rather than create seats that can never become Ready.
@@ -502,7 +506,7 @@ if [[ ${#MISSING_NS[@]} -gt 0 ]]; then
     # ./maas-mint-seat-keys.sh --as-seat --apply <start> <end> afterwards.
     if [[ "$PER_SEAT_KEYS" == 1 ]]; then
       echo -e "    ${YELLOW}per-seat keys in use — not writing ${CLAW_SECRET_NAME}${RESET}"
-    elif [[ "${LLM_PROVIDER:-litellm}" == "gcp" ]]; then
+    elif [[ "${LLM_PROVIDER:-rhdp-maas}" == "gcp" ]]; then
       oc create secret generic "$CLAW_SECRET_NAME" \
         --from-file=sa-key.json="${GOOGLE_APPLICATION_CREDENTIALS:-}" \
         -n "$NS" --dry-run=client -o yaml | oc apply -f -
@@ -571,8 +575,8 @@ if [[ ${#EXISTING_NS[@]} -gt 0 ]]; then
 
   CLAW_CREDENTIALS_YAML=${CLAW_CREDENTIALS_YAML:-$(build_claw_credentials_yaml)}
 
-  case "${LLM_PROVIDER:-litellm}" in
-    litellm)    CLAW_SECRET_NAME="litellm-api-key";    CLAW_SECRET_VALUE="${LLM_API_KEY:-}" ;;
+  case "${LLM_PROVIDER:-rhdp-maas}" in
+    rhdp-maas)    CLAW_SECRET_NAME="maas-api-key";    CLAW_SECRET_VALUE="${LLM_API_KEY:-}" ;;
     anthropic)  CLAW_SECRET_NAME="anthropic-api-key";   CLAW_SECRET_VALUE="${ANTHROPIC_API_KEY:-}" ;;
     openai)     CLAW_SECRET_NAME="openai-api-key";      CLAW_SECRET_VALUE="${OPENAI_API_KEY:-}" ;;
     gcp)        CLAW_SECRET_NAME="gcp-service-account";  CLAW_SECRET_VALUE="" ;;
@@ -587,7 +591,7 @@ if [[ ${#EXISTING_NS[@]} -gt 0 ]]; then
     # top of this file.
     if [[ "$PER_SEAT_KEYS" == 1 ]]; then
       :
-    elif [[ "${LLM_PROVIDER:-litellm}" == "gcp" ]]; then
+    elif [[ "${LLM_PROVIDER:-rhdp-maas}" == "gcp" ]]; then
       oc create secret generic "$CLAW_SECRET_NAME" \
         --from-file=sa-key.json="${GOOGLE_APPLICATION_CREDENTIALS:-}" \
         -n "$NS" --dry-run=client -o yaml | oc apply -f - >/dev/null
@@ -606,7 +610,7 @@ if [[ ${#EXISTING_NS[@]} -gt 0 ]]; then
         -n "$NS" --dry-run=client -o yaml | oc apply -f - >/dev/null
     fi
 
-    # Patch auth mode + credentials (includes domain for litellm)
+    # Patch auth mode + credentials (includes domain for RHDP MaaS)
     oc apply -n "$NS" -f - <<EOF
 apiVersion: claw.sandbox.redhat.com/v1alpha1
 kind: Claw

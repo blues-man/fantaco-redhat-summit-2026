@@ -12,16 +12,20 @@
 #
 # Environment variables:
 #   NAMESPACE_PREFIX        — namespace prefix (default: agentic-user)
-#   LLM_PROVIDER            — litellm | anthropic | openai | gcp (default: litellm)
+#   LLM_PROVIDER            — rhdp-maas | anthropic | openai | gcp (default: rhdp-maas)
 #   LLM_API_KEY             — API key (sourced from ../.env)
-#   LLM_API_BASE_URL        — LiteLLM base URL (sourced from ../.env)
-#   LLM_MODEL_NAME          — custom model name for litellm (sourced from ../.env)
+#   LLM_API_BASE_URL        — RHDP MaaS base URL (sourced from ../.env)
+#   LLM_MODEL_NAME          — custom model name for rhdp-maas (sourced from ../.env)
 #   (Token auth is default — no password needed)
 
 set -euo pipefail
 
 NAMESPACE_PREFIX="${NAMESPACE_PREFIX:-agentic-user}"
-LLM_PROVIDER="${LLM_PROVIDER:-litellm}"
+LLM_PROVIDER="${LLM_PROVIDER:-rhdp-maas}"
+# Legacy spelling. "litellm" is what RHDP MaaS runs underneath; it is not
+# a name this demo should use. Still accepted so existing .env files and
+# muscle memory keep working.
+[[ "${LLM_PROVIDER:-}" == "litellm" ]] && LLM_PROVIDER="rhdp-maas"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ENV_FILE="${SCRIPT_DIR}/../.env"
@@ -74,10 +78,10 @@ OPENCLAW_IMAGE="${OPENCLAW_IMAGE:-quay.io/bluesman/openclaw:2026.6.35-mlflow-pre
 
 # ── Validate required env vars ──────────────────────────────────────
 case "$LLM_PROVIDER" in
-  litellm)
+  rhdp-maas)
     : "${LLM_API_KEY:?LLM_API_KEY must be set in .env}"
     : "${LLM_API_BASE_URL:?LLM_API_BASE_URL must be set in .env}"
-    SECRET_NAME="litellm-api-key"
+    SECRET_NAME="maas-api-key"
     API_KEY_VALUE="$LLM_API_KEY"
     ;;
   anthropic)
@@ -107,7 +111,7 @@ case "$LLM_PROVIDER" in
     API_KEY_VALUE="$OPENROUTER_API_KEY"
     ;;
   *)
-    echo "Error: Unknown LLM_PROVIDER '$LLM_PROVIDER'. Use: litellm, anthropic, openai, gcp, openrouter"
+    echo "Error: Unknown LLM_PROVIDER '$LLM_PROVIDER'. Use: rhdp-maas, anthropic, openai, gcp, openrouter"
     exit 1
     ;;
 esac
@@ -127,15 +131,15 @@ echo ""
 # ── Build credentials YAML block based on provider ──────────────────
 build_credentials_yaml() {
   case "$LLM_PROVIDER" in
-    litellm)
+    rhdp-maas)
       # Extract domain from URL (strip protocol and trailing path)
       local domain
       domain=$(echo "$LLM_API_BASE_URL" | sed -E 's|^https?://||' | sed 's|/.*||')
       cat <<CRED
-    - name: litellm
+    - name: maas
       type: bearer
       secretRef:
-        - name: litellm-api-key
+        - name: maas-api-key
           key: api-key
       domain: ${domain}
 CRED
@@ -193,12 +197,12 @@ CRED
 
 CREDENTIALS_YAML=$(build_credentials_yaml)
 MODEL_YAML=""
-if [[ "$LLM_PROVIDER" == "litellm" && -n "${LLM_MODEL_NAME:-}" ]]; then
+if [[ "$LLM_PROVIDER" == "rhdp-maas" && -n "${LLM_MODEL_NAME:-}" ]]; then
   MODEL_YAML=$(cat <<MODEL
   customProviders:
     - name: openai
       baseUrl: ${LLM_API_BASE_URL}
-      credentialRef: litellm
+      credentialRef: maas
       api: openai-completions
       models:
         - name: ${LLM_MODEL_NAME}
@@ -297,8 +301,8 @@ for NS in "${NAMESPACES[@]}"; do
 done
 echo ""
 
-# ── Patch model config (litellm custom model) ─────────────────────
-if [[ "$LLM_PROVIDER" == "litellm" && -n "${LLM_MODEL_NAME:-}" ]]; then
+# ── Patch model config (RHDP MaaS custom model) ─────────────────────
+if [[ "$LLM_PROVIDER" == "rhdp-maas" && -n "${LLM_MODEL_NAME:-}" ]]; then
   # Derive token limits based on model name
   if [[ "$LLM_MODEL_NAME" == claude-* ]]; then
     MODEL_CONTEXT_WINDOW=200000

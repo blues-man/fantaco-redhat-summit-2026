@@ -50,7 +50,7 @@ stringData:
   cline-settings.json: |
     {
       "apiProvider": "openai",
-      "openAiBaseUrl": "https://litellm-prod.apps.maas.redhatworkshops.io/v1",
+      "openAiBaseUrl": "https://maas-rhdp.apps.maas.redhatworkshops.io/v1",
       "openAiApiKey": "sk-XxmN30_Da-H67Cnmw5zMFg",
       "openAiModelId": "claude-opus-4-6",
       "openAiCustomModelInfo": {

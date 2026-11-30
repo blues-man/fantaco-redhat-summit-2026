@@ -129,7 +129,7 @@ fi
 
 After validating `.env`, check whether `LLM_API_KEY` is missing, empty, or set to `CHANGE_ME`. If so, use the `AskUserQuestion` tool to ask the user:
 
-> "The LiteLLM MaaS API key (`LLM_API_KEY`) is not set in `.env`. Please provide it so we can verify endpoint connectivity."
+> "The RHDP MaaS API key (`LLM_API_KEY`) is not set in `.env`. Please provide it so we can verify endpoint connectivity."
 
 If the user provides a key:
 1. Export it for the current run: `export LLM_API_KEY="<value>"`
@@ -139,7 +139,7 @@ If the user skips or declines, continue without it — the endpoint check will r
 
 ## Step 5: Check endpoint reachability
 
-If `LLM_API_BASE_URL` is set and starts with `http`, curl its `/v1/models` endpoint using `LLM_API_KEY` as a Bearer token (the LiteLLM MaaS proxy requires authentication):
+If `LLM_API_BASE_URL` is set and starts with `http`, curl its `/v1/models` endpoint using `LLM_API_KEY` as a Bearer token (RHDP MaaS requires authentication):
 
 ```bash
 if [ -n "$LLM_API_BASE_URL" ] && [[ "$LLM_API_BASE_URL" == http* ]]; then

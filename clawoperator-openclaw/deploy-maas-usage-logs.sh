@@ -42,7 +42,7 @@ warn() { echo "  ${YEL}!${RST} $*"; }
 
 gateway_ok() {
   local k code domain
-  k=$(oc get secret litellm-api-key -n agentic-user1 -o jsonpath='{.data.api-key}' 2>/dev/null | base64 -d)
+  k=$(oc get secret maas-api-key -n agentic-user1 -o jsonpath='{.data.api-key}' 2>/dev/null | base64 -d)
   [[ -z "$k" ]] && { warn "no seat key to test with — check inference by hand"; return 0; }
   domain=$(oc get ingresses.config/cluster -o jsonpath='{.spec.domain}' 2>/dev/null)
   code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 \

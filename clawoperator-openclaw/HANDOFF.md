@@ -463,7 +463,7 @@ Timing on rosa-wv5l4 2026-11-21: **44m38s for 100 seats**, 100 succeeded.
   3-day retention instead. Audience logs age out rather than being purged.
 - It **no longer touches the per-seat credential secrets** when
   `.state/<guid>/maas-seat-keys.csv` exists. Verify by digest rather than
-  trusting it: snapshot `shasum` of each `litellm-api-key` before and after.
+  trusting it: snapshot `shasum` of each `maas-api-key` before and after.
   **Retry each read** — in a 100-call loop two reads returned empty and were
   hashed as changes, which looked exactly like a clobber and was not.
 

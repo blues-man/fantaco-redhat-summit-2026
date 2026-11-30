@@ -69,6 +69,10 @@ if [[ -f "$LANGFUSE_STATE" ]]; then
   LANGFUSE_SECRET_KEY="${INIT_SECRET_KEY:-}"
 fi
 LLM_PROVIDER="${LLM_PROVIDER:-}"
+# Legacy spelling. "litellm" is what RHDP MaaS runs underneath; it is not
+# a name this demo should use. Still accepted so existing .env files and
+# muscle memory keep working.
+[[ "${LLM_PROVIDER:-}" == "litellm" ]] && LLM_PROVIDER="rhdp-maas"
 
 # ── Argument parsing ──────────────────────────────────────────────
 # Extract --site flag before positional args
@@ -116,7 +120,7 @@ MODEL_PROVIDER_PATCH=""
 if [[ "$LLM_PROVIDER" == "gcp" && -n "${GEMINI_MODEL:-}" ]]; then
   MODEL_KEY="google/${GEMINI_MODEL}"
   MODEL_ALIAS="${GEMINI_MODEL}"
-elif [[ "$LLM_PROVIDER" == "litellm" && -n "${LLM_MODEL_NAME:-}" ]]; then
+elif [[ "$LLM_PROVIDER" == "rhdp-maas" && -n "${LLM_MODEL_NAME:-}" ]]; then
   MODEL_KEY="openai/${LLM_MODEL_NAME}"
   MODEL_ALIAS="${LLM_MODEL_NAME}"
   # Derive token limits based on model name

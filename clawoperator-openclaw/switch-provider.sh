@@ -11,16 +11,16 @@
 #   ./switch-provider.sh openrouter 1 5       # user1 through user5
 #   ./switch-provider.sh gcp                  # switch back to GCP Gemini
 #   ./switch-provider.sh gcp 2               # just user2
-#   ./switch-provider.sh litellm             # switch to LiteLLM proxy
-#   ./switch-provider.sh litellm 1 5         # user1-5 on LiteLLM
+#   ./switch-provider.sh rhdp-maas           # switch to RHDP MaaS
+#   ./switch-provider.sh rhdp-maas 1 5       # user1-5 on RHDP MaaS
 #
 # Environment variables (from .env):
 #   GEMINI_MODEL        — Gemini model name (e.g. gemini-2.5-pro)
 #   OPENROUTER_MODEL    — OpenRouter model ID (e.g. moonshotai/kimi-k2.6)
 #   OPENROUTER_API_KEY  — OpenRouter API key
-#   LLM_API_KEY         — LiteLLM API key
-#   LLM_API_BASE_URL    — LiteLLM base URL (e.g. https://litellm-prod.apps.maas.redhatworkshops.io)
-#   LLM_MODEL_NAME      — LiteLLM model name (e.g. qwen3-235b)
+#   LLM_API_KEY         — RHDP MaaS API key
+#   LLM_API_BASE_URL    — RHDP MaaS base URL (e.g. https://maas-rhdp.apps.maas.redhatworkshops.io)
+#   LLM_MODEL_NAME      — RHDP MaaS model name (e.g. qwen3-235b)
 #   NAMESPACE_PREFIX    — namespace prefix (default: agentic-user)
 
 set -euo pipefail
@@ -67,7 +67,7 @@ if [[ $# -lt 1 ]]; then
   echo "Providers:"
   echo "  gcp         — Switch to Google Gemini (${GEMINI_MODEL:-gemini-2.5-pro})"
   echo "  openrouter  — Switch to OpenRouter (${OPENROUTER_MODEL:-not configured})"
-  echo "  litellm     — Switch to LiteLLM proxy (${LLM_MODEL_NAME:-not configured})"
+  echo "  rhdp-maas   — Switch to RHDP MaaS (${LLM_MODEL_NAME:-not configured})"
   echo ""
   echo "Examples:"
   echo "  $0 openrouter              # all namespaces (primary site)"
@@ -77,6 +77,9 @@ if [[ $# -lt 1 ]]; then
 fi
 
 TARGET_PROVIDER="$1"
+# Legacy spelling, still accepted: "litellm" is what RHDP MaaS runs
+# underneath, not a name this demo should use.
+[[ "$TARGET_PROVIDER" == "litellm" ]] && TARGET_PROVIDER="rhdp-maas"
 shift
 
 # ── Namespace args (deferred to per-cluster loop) ─────────────
@@ -198,7 +201,7 @@ case "$TARGET_PROVIDER" in
     "
     echo -e "${BOLD}Switching to OpenRouter: ${CYAN}${MODEL}${RESET}"
     ;;
-  litellm)
+  rhdp-maas)
     if [[ -z "${LLM_API_KEY:-}" ]]; then
       echo -e "${RED}Error: LLM_API_KEY not set in .env${RESET}"
       exit 1
@@ -246,15 +249,15 @@ case "$TARGET_PROVIDER" in
     fi
     # LLM_API_BASE_URL may be given with or without a trailing /v1 — normalise to
     # the root so we don't emit a doubled .../v1/v1 baseUrl.
-    LITELLM_ROOT="${LLM_API_BASE_URL%/}"
-    LITELLM_ROOT="${LITELLM_ROOT%/v1}"
-    LITELLM_DOMAIN="${LITELLM_ROOT#https://}"
+    MAAS_ROOT="${LLM_API_BASE_URL%/}"
+    MAAS_ROOT="${MAAS_ROOT%/v1}"
+    MAAS_DOMAIN="${MAAS_ROOT#https://}"
     PROVIDER_PATCH="
       c.models = c.models || {};
       c.models.providers = c.models.providers || {};
       c.models.providers.openai = c.models.providers.openai || {};
       var p = c.models.providers.openai;
-      p.baseUrl = '${LITELLM_ROOT}/v1';
+      p.baseUrl = '${MAAS_ROOT}/v1';
       p.apiKey = 'proxy-managed-credential';
       p.contextWindow = ${CTX_WINDOW};
       p.contextTokens = ${CTX_TOKENS};
@@ -268,10 +271,10 @@ case "$TARGET_PROVIDER" in
           supportsDeveloperRole: false }
       }];
     "
-    echo -e "${BOLD}Switching to LiteLLM: ${CYAN}${MODEL}${RESET} (${LITELLM_DOMAIN})"
+    echo -e "${BOLD}Switching to RHDP MaaS: ${CYAN}${MODEL}${RESET} (${MAAS_DOMAIN})"
     ;;
   *)
-    echo -e "${RED}Error: Unknown provider '${TARGET_PROVIDER}'. Use: gcp, openrouter, litellm${RESET}"
+    echo -e "${RED}Error: Unknown provider '${TARGET_PROVIDER}'. Use: gcp, openrouter, rhdp-maas${RESET}"
     exit 1
     ;;
 esac
@@ -377,43 +380,43 @@ print('yes' if any(c.get('name') == 'openrouter' and c.get('type') == 'bearer' f
     echo ""
   fi
 
-  if [[ "$TARGET_PROVIDER" == "litellm" ]]; then
-    echo -e "${BOLD}--- Ensuring LiteLLM credentials ---${RESET}"
+  if [[ "$TARGET_PROVIDER" == "rhdp-maas" ]]; then
+    echo -e "${BOLD}--- Ensuring RHDP MaaS credentials ---${RESET}"
 
     for NS in "${NAMESPACES[@]}"; do
       # 1. Secret
-      KUBECONFIG="$CLUSTER_KUBECONFIG" oc create secret generic litellm-api-key \
+      KUBECONFIG="$CLUSTER_KUBECONFIG" oc create secret generic maas-api-key \
         --from-literal=api-key="${LLM_API_KEY}" \
         -n "$NS" --dry-run=client -o yaml | KUBECONFIG="$CLUSTER_KUBECONFIG" oc apply -f - &>/dev/null
 
       # 2. Claw CR credential
-      HAS_LITELLM=$(KUBECONFIG="$CLUSTER_KUBECONFIG" oc get claw instance -n "$NS" -o json 2>/dev/null | python3 -c "
+      HAS_MAAS_CRED=$(KUBECONFIG="$CLUSTER_KUBECONFIG" oc get claw instance -n "$NS" -o json 2>/dev/null | python3 -c "
 import json, sys
 d = json.load(sys.stdin)
-print('yes' if any(c.get('name') == 'litellm' and c.get('type') == 'bearer' for c in d.get('spec',{}).get('credentials',[])) else 'no')
+print('yes' if any(c.get('name') == 'maas' and c.get('type') == 'bearer' for c in d.get('spec',{}).get('credentials',[])) else 'no')
 " 2>/dev/null || echo "no")
 
-      if [[ "$HAS_LITELLM" == "no" ]]; then
+      if [[ "$HAS_MAAS_CRED" == "no" ]]; then
         KUBECONFIG="$CLUSTER_KUBECONFIG" oc patch claw instance -n "$NS" --type=json -p "[
           {\"op\": \"add\", \"path\": \"/spec/credentials/-\", \"value\": {
-            \"name\": \"litellm\",
+            \"name\": \"maas\",
             \"type\": \"bearer\",
-            \"secretRef\": [{\"name\": \"litellm-api-key\", \"key\": \"api-key\"}],
-            \"domain\": \"${LITELLM_DOMAIN}\",
+            \"secretRef\": [{\"name\": \"maas-api-key\", \"key\": \"api-key\"}],
+            \"domain\": \"${MAAS_DOMAIN}\",
             \"provider\": \"openai\"
           }}
         ]" &>/dev/null
-        echo -e "  ${GREEN}✓${RESET} ${NS}: LiteLLM credential added to Claw CR"
+        echo -e "  ${GREEN}✓${RESET} ${NS}: RHDP MaaS credential added to Claw CR"
         CR_CHANGED=true
       else
-        echo -e "  ${GREEN}✓${RESET} ${NS}: LiteLLM credential already exists"
+        echo -e "  ${GREEN}✓${RESET} ${NS}: RHDP MaaS credential already exists"
       fi
 
-      # 3. Proxy allowlist — add litellm domain if missing
+      # 3. Proxy allowlist — add the RHDP MaaS domain if missing
       HAS_ROUTE=$(KUBECONFIG="$CLUSTER_KUBECONFIG" oc get configmap instance-proxy-config -n "$NS" -o jsonpath='{.data.proxy-config\.json}' 2>/dev/null | python3 -c "
 import json, sys
 c = json.load(sys.stdin)
-print('yes' if any(r.get('domain') == '${LITELLM_DOMAIN}' for r in c.get('routes',[])) else 'no')
+print('yes' if any(r.get('domain') == '${MAAS_DOMAIN}' for r in c.get('routes',[])) else 'no')
 " 2>/dev/null || echo "no")
 
       if [[ "$HAS_ROUTE" == "no" ]]; then
@@ -421,22 +424,22 @@ print('yes' if any(r.get('domain') == '${LITELLM_DOMAIN}' for r in c.get('routes
 import json, sys
 c = json.load(sys.stdin)
 c['routes'].append({
-    'domain': '${LITELLM_DOMAIN}',
+    'domain': '${MAAS_DOMAIN}',
     'injector': 'bearer',
-    'envVar': 'CRED_LITELLM',
-    'pathPrefix': '/litellm',
-    'upstream': 'https://${LITELLM_DOMAIN}'
+    'envVar': 'CRED_MAAS',
+    'pathPrefix': '/maas',
+    'upstream': 'https://${MAAS_DOMAIN}'
 })
 print(json.dumps(c))
-" > /tmp/proxy-config-litellm-tmp.json
+" > /tmp/proxy-config-maas-tmp.json
         KUBECONFIG="$CLUSTER_KUBECONFIG" oc create configmap instance-proxy-config \
-          --from-file=proxy-config.json=/tmp/proxy-config-litellm-tmp.json \
+          --from-file=proxy-config.json=/tmp/proxy-config-maas-tmp.json \
           -n "$NS" --dry-run=client -o yaml | KUBECONFIG="$CLUSTER_KUBECONFIG" oc apply -f - &>/dev/null
         echo -e "  ${GREEN}✓${RESET} ${NS}: proxy allowlist updated"
       fi
 
       # 4. Proxy env var
-      KUBECONFIG="$CLUSTER_KUBECONFIG" oc set env deployment/instance-proxy -n "$NS" CRED_LITELLM="${LLM_API_KEY}" &>/dev/null
+      KUBECONFIG="$CLUSTER_KUBECONFIG" oc set env deployment/instance-proxy -n "$NS" CRED_MAAS="${LLM_API_KEY}" &>/dev/null
     done
 
     # Wait for proxy rollouts

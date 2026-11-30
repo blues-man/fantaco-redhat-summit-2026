@@ -40,12 +40,16 @@ if [[ -f "$ENV_FILE" ]]; then
   source "$ENV_FILE"
 fi
 LLM_PROVIDER="${LLM_PROVIDER:-}"
+# Legacy spelling. "litellm" is what RHDP MaaS runs underneath; it is not
+# a name this demo should use. Still accepted so existing .env files and
+# muscle memory keep working.
+[[ "${LLM_PROVIDER:-}" == "litellm" ]] && LLM_PROVIDER="rhdp-maas"
 
 # Determine expected model key from .env
 EXPECTED_MODEL=""
 if [[ "$LLM_PROVIDER" == "gcp" && -n "${GEMINI_MODEL:-}" ]]; then
   EXPECTED_MODEL="google/${GEMINI_MODEL}"
-elif [[ "$LLM_PROVIDER" == "litellm" && -n "${LLM_MODEL_NAME:-}" ]]; then
+elif [[ "$LLM_PROVIDER" == "rhdp-maas" && -n "${LLM_MODEL_NAME:-}" ]]; then
   EXPECTED_MODEL="openai/${LLM_MODEL_NAME}"
 elif [[ "$LLM_PROVIDER" == "openrouter" && -n "${OPENROUTER_MODEL:-}" ]]; then
   EXPECTED_MODEL="openai/${OPENROUTER_MODEL}"

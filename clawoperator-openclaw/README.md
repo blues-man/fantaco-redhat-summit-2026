@@ -45,7 +45,7 @@ The MCP servers are registered in the Claw CR using `streamable-http` transport 
 Applied after every restart via `post-restart-repatch.sh`:
 
 - **allowedOrigins** — audience route host + broker domain
-- **Primary model** — from `.env` (GCP, OpenRouter, LiteLLM, etc.)
+- **Primary model** — from `.env` (GCP, OpenRouter, RHDP MaaS, etc.)
 - **diagnostics.otel** — OTEL tracing with `captureContent` enabled
 - **Plugin entries** — each plugin enabled with `allowConversationAccess: true`
 
@@ -115,7 +115,7 @@ Set `LLM_PROVIDER` in `../.env`:
 |----------|----------------|-------------|
 | GCP Vertex AI | `gcp` | `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_PROJECT`, `GEMINI_MODEL` |
 | OpenRouter | `openrouter` | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` |
-| LiteLLM | `litellm` | `LLM_API_KEY`, `LLM_API_BASE_URL`, `LLM_MODEL_NAME` |
+| RHDP MaaS | `rhdp-maas` | `LLM_API_KEY`, `LLM_API_BASE_URL`, `LLM_MODEL_NAME` |
 | Anthropic | `anthropic` | `ANTHROPIC_API_KEY` |
 | OpenAI | `openai` | `OPENAI_API_KEY` |
 

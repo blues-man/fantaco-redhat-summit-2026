@@ -32,6 +32,10 @@ fi
 # Select model pricing based on LLM_PROVIDER
 # Provider-specific pricing (per token, NOT per million) — baked into dashboard JSON
 LLM_PROVIDER="${LLM_PROVIDER:-openrouter}"
+# Legacy spelling. "litellm" is what RHDP MaaS runs underneath; it is not
+# a name this demo should use. Still accepted so existing .env files and
+# muscle memory keep working.
+[[ "${LLM_PROVIDER:-}" == "litellm" ]] && LLM_PROVIDER="rhdp-maas"
 
 case "$LLM_PROVIDER" in
   gcp)
@@ -46,10 +50,10 @@ case "$LLM_PROVIDER" in
     OUTPUT_COST_PER_TOKEN="${KIMI_OUTPUT_COST_PER_TOKEN:-0.00000349}"
     PROVIDER_NAME="Kimi K2.6 (OpenRouter)"
     ;;
-  litellm)
-    PROVIDER_NAME="${LLM_MODEL_NAME:-LiteLLM model} (LiteLLM)"
-    INPUT_COST_PER_TOKEN="${LITELLM_INPUT_COST_PER_TOKEN:-}"
-    OUTPUT_COST_PER_TOKEN="${LITELLM_OUTPUT_COST_PER_TOKEN:-}"
+  rhdp-maas)
+    PROVIDER_NAME="${LLM_MODEL_NAME:-RHDP MaaS model} (RHDP MaaS)"
+    INPUT_COST_PER_TOKEN="${MAAS_INPUT_COST_PER_TOKEN:-${LITELLM_INPUT_COST_PER_TOKEN:-}}"
+    OUTPUT_COST_PER_TOKEN="${MAAS_OUTPUT_COST_PER_TOKEN:-${LITELLM_OUTPUT_COST_PER_TOKEN:-}}"
     if [[ ( -z "$INPUT_COST_PER_TOKEN" || -z "$OUTPUT_COST_PER_TOKEN" ) && -n "${LLM_API_BASE_URL:-}" && -n "${LLM_API_KEY:-}" && -n "${LLM_MODEL_NAME:-}" ]]; then
       MODEL_INFO_URL="${LLM_API_BASE_URL%/v1}/model/info"
       MODEL_COSTS=$(curl -fsS -H "Authorization: Bearer ${LLM_API_KEY}" "$MODEL_INFO_URL" 2>/dev/null \
@@ -60,7 +64,7 @@ case "$LLM_PROVIDER" in
       fi
     fi
     if [[ -z "$INPUT_COST_PER_TOKEN" || -z "$OUTPUT_COST_PER_TOKEN" ]]; then
-      echo "Warning: LiteLLM model pricing unavailable; cost panels will show N/A"
+      echo "Warning: RHDP MaaS model pricing unavailable; cost panels will show N/A"
       INPUT_COST_PER_TOKEN="(0/0)"
       OUTPUT_COST_PER_TOKEN="(0/0)"
     fi

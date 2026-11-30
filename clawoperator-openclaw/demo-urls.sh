@@ -35,6 +35,10 @@ if [[ -f "$ENV_FILE" ]]; then
   source "$ENV_FILE"
 fi
 LLM_PROVIDER="${LLM_PROVIDER:-}"
+# Legacy spelling. "litellm" is what RHDP MaaS runs underneath; it is not
+# a name this demo should use. Still accepted so existing .env files and
+# muscle memory keep working.
+[[ "${LLM_PROVIDER:-}" == "litellm" ]] && LLM_PROVIDER="rhdp-maas"
 
 # ── Argument parsing ────────────────────────────────────────────────
 DISCOVER_ALL=false
@@ -311,8 +315,8 @@ except: print('unknown')
   fi
 elif [[ "$LLM_PROVIDER" == "gcp" ]]; then
   echo -e "    Provider:         ${DIM}gcp (${GEMINI_MODEL:-unknown})${RESET}"
-elif [[ "$LLM_PROVIDER" == "litellm" ]]; then
-  echo -e "    Provider:         ${DIM}litellm (${LLM_MODEL_NAME:-unknown})${RESET}"
+elif [[ "$LLM_PROVIDER" == "rhdp-maas" ]]; then
+  echo -e "    Provider:         ${DIM}rhdp-maas (${LLM_MODEL_NAME:-unknown})${RESET}"
 else
   echo -e "    Provider:         ${DIM}${LLM_PROVIDER:-not set}${RESET}"
 fi

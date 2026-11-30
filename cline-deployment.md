@@ -1,6 +1,6 @@
 # Cline Extension Deployment for DevSpaces
 
-Step-by-step guide for adding the Cline VS Code extension (`saoudrizwan.claude-dev`) to Red Hat DevSpaces workspaces, pre-configured to use a LiteLLM proxy.
+Step-by-step guide for adding the Cline VS Code extension (`saoudrizwan.claude-dev`) to Red Hat DevSpaces workspaces, pre-configured to use RHDP MaaS.
 
 ## Prerequisites
 
@@ -8,7 +8,7 @@ Step-by-step guide for adding the Cline VS Code extension (`saoudrizwan.claude-d
 - GitLab instance running on the cluster with a devfiles repo (group `rhdh`, project `devfiles`)
 - GitLab API token (stored in `gitlab-token` secret in `parasol-insurance-dev` namespace)
 - Dev user namespaces (`dev<N>-devspaces`) already created
-- LiteLLM proxy URL and API key
+- RHDP MaaS URL and API key
 
 ## Architecture Overview
 
@@ -46,8 +46,8 @@ Edit `scripts/deploy-cline-config.sh` and update these values in the `stringData
 
 | Field | Description | Example |
 |-------|-------------|---------|
-| `openAiBaseUrl` | Your LiteLLM proxy URL | `https://litellm-prod.apps.maas.redhatworkshops.io/v1` |
-| `openAiApiKey` | LiteLLM API key | `sk-XxmN30_Da-H67Cnmw5zMFg` |
+| `openAiBaseUrl` | Your RHDP MaaS URL | `https://maas-rhdp.apps.maas.redhatworkshops.io/v1` |
+| `openAiApiKey` | RHDP MaaS API key | `sk-XxmN30_Da-H67Cnmw5zMFg` |
 | `openAiModelId` | Model to use | `claude-opus-4-6` |
 
 ### The Secret manifest
@@ -69,7 +69,7 @@ stringData:
   cline-settings.json: |
     {
       "apiProvider": "openai",
-      "openAiBaseUrl": "https://litellm-prod.apps.maas.redhatworkshops.io/v1",
+      "openAiBaseUrl": "https://maas-rhdp.apps.maas.redhatworkshops.io/v1",
       "openAiApiKey": "sk-XxmN30_Da-H67Cnmw5zMFg",
       "openAiModelId": "claude-opus-4-6",
       "openAiCustomModelInfo": {
@@ -243,7 +243,7 @@ git push origin main
 
 4. Open the workspace IDE and check:
    - Cline appears in the Extensions sidebar (look for the Cline icon)
-   - Click the Cline icon — the API provider should show "OpenAI Compatible" with the LiteLLM URL pre-filled
+   - Click the Cline icon — the API provider should show "OpenAI Compatible" with the RHDP MaaS URL pre-filled
    - Send a test message like "Hello, what model are you?" to confirm connectivity
 
 ### Troubleshooting

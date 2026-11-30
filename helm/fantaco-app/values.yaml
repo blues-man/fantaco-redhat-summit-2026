@@ -268,7 +268,7 @@ salesPolicySearch:
       insecureEdgeTerminationPolicy: Redirect
   env:
     databaseUrl: "postgresql://rag_user:rag_pass@fantaco-sales-policy-search-db:5432/fantaco_sales_policy"
-    llmApiBaseUrl: "https://litellm-prod.apps.maas.redhatworkshops.io"
+    llmApiBaseUrl: "https://maas-rhdp.apps.maas.redhatworkshops.io"
     llmModelName: "qwen3-14b"
     embeddingModel: "nomic-ai/nomic-embed-text-v1.5"
     chunkSize: "1000"
@@ -320,7 +320,7 @@ hrPolicySearch:
       insecureEdgeTerminationPolicy: Redirect
   env:
     databaseUrl: "postgresql://rag_user:rag_pass@fantaco-hr-policy-search-db:5432/fantaco_hr_policy"
-    llmApiBaseUrl: "https://litellm-prod.apps.maas.redhatworkshops.io"
+    llmApiBaseUrl: "https://maas-rhdp.apps.maas.redhatworkshops.io"
     llmModelName: "qwen3-14b"
     embeddingModel: "nomic-ai/nomic-embed-text-v1.5"
     chunkSize: "1000"

@@ -35,7 +35,7 @@ case "$LLM_PROVIDER" in
     PROVIDER_API_KEY_VAR="VLLM_API_KEY"
     PROVIDER_API_KEY="${VLLM_API_KEY:-}"
     VLLM_MODEL="${VLLM_MODEL:-qwen3-14b}"
-    VLLM_BASE_URL="${VLLM_BASE_URL:-https://litellm-prod.apps.maas.redhatworkshops.io/v1}"
+    VLLM_BASE_URL="${VLLM_BASE_URL:-https://maas-rhdp.apps.maas.redhatworkshops.io/v1}"
     MODEL_PRIMARY="openai/${VLLM_MODEL}"
     MODEL_ALIAS="${VLLM_MODEL}"
     AUTH_PROFILE_NAME="openai:default"

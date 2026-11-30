@@ -83,7 +83,7 @@ Only check pods for the selected services. If any postgres pod is not Running af
 
 **Only needed when deploying `sales-policy-search` or `hr-policy-search`.**
 
-These two services require an `LLM_API_KEY` for the LiteLLM embedding API. The secret manifests on disk contain a placeholder (`sk-placeholder-change-me`). Load the real key from the project `.env` file:
+These two services require an `LLM_API_KEY` for the RHDP MaaS embedding API. The secret manifests on disk contain a placeholder (`sk-placeholder-change-me`). Load the real key from the project `.env` file:
 
 ```bash
 ENV_FILE="${PROJECT_ROOT:-.}/.env"
@@ -94,7 +94,7 @@ if [ -f "$ENV_FILE" ]; then
 fi
 ```
 
-Check if `LLM_API_KEY` is set and not a placeholder (`sk-placeholder-change-me`). If it is a placeholder or empty, ask the user with `AskUserQuestion`: "The LLM_API_KEY in .env is missing or set to a placeholder. Provide a LiteLLM API key for the search services?" (Yes → ask for value / No → skip, search will fail).
+Check if `LLM_API_KEY` is set and not a placeholder (`sk-placeholder-change-me`). If it is a placeholder or empty, ask the user with `AskUserQuestion`: "The LLM_API_KEY in .env is missing or set to a placeholder. Provide an RHDP MaaS API key for the search services?" (Yes → ask for value / No → skip, search will fail).
 
 Store the resolved value — it will be used in Step 5 to patch the secrets after applying.
 
