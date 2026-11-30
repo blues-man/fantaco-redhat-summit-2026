@@ -2,6 +2,52 @@
 
 This file created due to the use of Codex CLI
 
+## Three trees deploy this demo — keep them in step
+
+| | where | model |
+| --- | --- | --- |
+| scripts fleet | `clawoperator-openclaw/*.sh` (branch `main`) | one cluster, N seats, imperative |
+| all-in-one GitOps | **this branch** `feat/gitops-openclaw-demo`, `clawoperator-openclaw/gitops` | one cluster, N seats, Argo |
+| tenant GitOps | `rhpds/openclaw-on-openshift-gitops` `main` | one namespace per RHDP order |
+
+They drift silently and nothing warns you. On 30 Nov 2026 this tree was found
+shipping **no plugins block at all** — `diagnostics.otel.enabled: true`
+described an exporter that was never loaded, so there were no traces, and the
+ServiceMonitor scraped a 404 on every seat. Both bugs had been fixed in rhpds
+weeks earlier.
+
+Anything attendee-visible must match in all three: the `maas-api-key` Secret,
+the `maas` Claw credential, the preview8 image. **Grep for every copy before
+changing a default** — `keySecretName` is pinned in FOUR places in this tree
+(`values.yaml`, `components/seat`, `components/seat-keys`,
+`templates/seat-applicationsets.yaml`), one more than rhpds has.
+
+### Direction (30 Nov 2026)
+
+**This tree is the future.** The target is one big all-in-one cluster with
+nodes scaled to the user count; tenant-per-order is retired once an AgnosticV
+item exists that does that scaling.
+
+Multi-cluster was evaluated and rejected. `update-broker-ocp.sh` really does
+support it (`clusters.csv` = `cluster_id,kubeconfig_path`, routes merged into
+one hub broker, `oc cp` + reload from inside the pod, so it never meets the
+`/admin` X-Forwarded-For 403). But it needs a workstation holding a logged-in
+kubeconfig per cluster and a re-run after every seat change — Argo cannot do
+it, so it is not something to hand a presenter.
+
+Sizing, measured on a 10-seat cluster: **12 pods per seat** (per-seat in this
+tree too — the ApplicationSet renders `seat-<n>-fantaco-app` and
+`-fantaco-mcp`), 0.59 CPU and 2.73 GiB requests, on a ~396-pod platform
+baseline. **Pods bind before CPU or memory**:
+
+    nodes = ceil((396 + 12 * users) / (250 * 0.85))
+
+~7.5 nodes of 16c/62Gi at 100 users. The cheapest lever is raising kubelet
+`maxPods` above the 250 default, not adding nodes. Second lever, with a demo
+cost: `components.seats.fantacoApp` already exists as a flag — sharing the
+FantaCo backends would drop 9 of the 12 pods, but attendees would then see
+each other's writes.
+
 ## Deploying the demo — read this first
 
 Most work in this repo is not application development: it is standing up the
