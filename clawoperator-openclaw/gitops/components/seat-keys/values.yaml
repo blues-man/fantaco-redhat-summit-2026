@@ -6,7 +6,7 @@ seats:
 maas:
   gatewayHost: ""
   model: ""
-  keySecretName: "litellm-api-key"
+  keySecretName: "maas-api-key"
   # The tenant maximum; /v1/api-keys/config reports it.
   keyExpirationDays: 90
 

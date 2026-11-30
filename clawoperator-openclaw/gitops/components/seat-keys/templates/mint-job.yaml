@@ -17,7 +17,7 @@ it cannot be silently reused.
 Mint one MaaS key per seat.
 
 This is the step that made the demo non-functional out of the box: a
-Claw whose litellm-api-key secret does not exist sits at
+Claw whose maas-api-key secret does not exist sits at
 CredentialsResolved=False and no seat can infer. It cannot be a
 templated resource -- sk-oai-… keys do not exist until the MaaS chain
 is Ready, so there is no value to template -- but that only rules out

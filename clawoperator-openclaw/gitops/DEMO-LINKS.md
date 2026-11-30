@@ -146,10 +146,10 @@ blocked CONNECT for traffic that is in fact getting through.
 ```bash
 # every seat has a key and a ready agent
 oc get claw -A -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' | sort | uniq -c
-oc get secret -A | grep -c litellm-api-key
+oc get secret -A | grep -c maas-api-key
 
 # inference really works, as a seat rather than as admin
-K=$(oc get secret litellm-api-key -n agentic-user1 -o jsonpath='{.data.api-key}' | base64 -d)
+K=$(oc get secret maas-api-key -n agentic-user1 -o jsonpath='{.data.api-key}' | base64 -d)
 curl -sk https://maas.apps.ocp.s4p7f.sandbox3434.opentlc.com/v1/chat/completions \
   -H "Authorization: Bearer $K" -H 'Content-Type: application/json' \
   -d '{"model":"qwen3-235b-a22b","messages":[{"role":"user","content":"say ready"}],"max_tokens":8}'

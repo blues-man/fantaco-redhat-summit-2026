@@ -53,7 +53,7 @@ spec:
   image: {{ .Values.images.openclaw | quote }}
   # Token auth is the default — no spec.auth needed.
   credentials:
-    - name: litellm
+    - name: maas
       type: bearer
       secretRef:
         - name: {{ .Values.maas.keySecretName }}
@@ -77,13 +77,45 @@ spec:
   customProviders:
     - name: openai
       baseUrl: {{ .Values.maas.apiBase | quote }}
-      credentialRef: litellm
+      credentialRef: maas
       api: openai-completions
       models:
         - name: {{ .Values.maas.model }}
           alias: {{ .Values.maas.model }}
   config:
     raw:
+      plugins:
+        entries:
+          # diagnostics-otel ships IN THE IMAGE but DISABLED, so a seat
+          # with diagnostics.otel.enabled=true still exports nothing: the
+          # config describes an exporter that was never loaded. openclaw.json
+          # showed `plugins: {}` and MLflow stayed empty under real traffic,
+          # with the collector reachable and the NetworkPolicy allowing it.
+          #
+          # Enable it HERE, via spec.config.raw, not via spec.plugins.
+          # spec.plugins INSTALLS from npm and the operator appends the
+          # image tag as the version, so with a custom tag it becomes
+          #   Downloading diagnostics-otel@2026.6.35-mlflow-preview7...
+          #   Package not found on npm
+          # and init-plugins CrashLoopBackOffs the whole seat. That took
+          # all three seats down on cluster-d6vfx before being reverted.
+          diagnostics-otel:
+            enabled: true
+            hooks:
+              allowConversationAccess: true
+          # Serves /api/diagnostics/prometheus, which servicemonitor.yaml in
+          # this chart has always scraped -- and which returned 404 on every
+          # seat until the plugin was bundled in preview8. A plain enable,
+          # NOT spec.plugins (see above).
+          #
+          # AN IDLE SEAT EXPORTS ONE METRIC FAMILY, AND THAT IS HEALTHY.
+          # Instruments register lazily on the first diagnostics event, so a
+          # seat that has not served a turn since its last restart serves
+          # only openclaw_telemetry_exporter_total -- indistinguishable from
+          # a broken plugin if you do not know. Measured 1 -> 13 families
+          # across one agent turn, reaching Thanos as 82 series.
+          diagnostics-prometheus:
+            enabled: true
       gateway:
         controlUi:
           # Attendees reach the gateway through the audience Route, so

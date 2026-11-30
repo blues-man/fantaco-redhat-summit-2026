@@ -40,4 +40,4 @@ data:
   note: |
     Keys themselves are never recorded here. This is the configuration
     the seat-keys hook minted against; the keys live in each seat's
-    litellm-api-key secret and are create-if-absent, never rewritten.
+    maas-api-key secret and are create-if-absent, never rewritten.

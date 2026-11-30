@@ -15,7 +15,7 @@ Injected always (roles/ocp4_workload_field_content/tasks/workload.yml):
   gitops.revision        the branch you typed
   gitops.path            the chart path you typed
   litemaas.enabled       true only if you ticked the LiteMaaS box
-  litemaas.apiUrl        full URL, e.g. https://litellm-prod.apps.maas…
+  litemaas.apiUrl        full URL, e.g. https://maas-rhdp.apps.maas…
   litemaas.apiKey        the virtual key, minted per order, expires
   litemaas.model         the model from the dropdown
   multi_user.num_users   when create_multi_user

@@ -76,7 +76,7 @@ spec:
               # sk-oai-... keys only exist once the MaaS chain is Ready, so
               # maas-mint-seat-keys.sh --apply writes them. This chart
               # creates the secret only if absent, and never overwrites it.
-              keySecretName: "litellm-api-key"
+              keySecretName: "maas-api-key"
             # Traces go to the shared collector, which is the only
             # thing that can authenticate to RHOAI MLflow. Disabling
             # components.tracing must also disable it here, or every

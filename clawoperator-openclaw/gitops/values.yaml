@@ -190,7 +190,7 @@ seats:
 # ============================================================
 images:
   # The MLflow prompt-preview patched gateway. Not in the project org.
-  openclaw: "quay.io/bluesman/openclaw:2026.6.35-mlflow-preview7"
+  openclaw: "quay.io/bluesman/openclaw:2026.6.35-mlflow-preview8"
 
   # QUAY, as of 0f6584e (19 Nov). This flipped twice in one day and the
   # history is the point: quay originally carried its own 2026-10-23
@@ -509,7 +509,7 @@ components:
     # Looked up and patched in by the hook. Pin it only to skip that.
     experimentId: ""
 
-  # Mint a MaaS key per seat and write it into litellm-api-key.
+  # Mint a MaaS key per seat and write it into maas-api-key.
   #
   # This is what made the demo non-functional out of the box: without a
   # key the Claw sits at CredentialsResolved=False. The Job is

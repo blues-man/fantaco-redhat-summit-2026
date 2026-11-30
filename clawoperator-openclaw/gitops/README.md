@@ -49,7 +49,7 @@ turns those into Helm values on the ArgoCD Application it creates:
 ```yaml
 litemaas:
   enabled: true          # false, and only this key, if you did not tick the box
-  apiUrl: https://litellm-prod.apps.maas.redhatworkshops.io
+  apiUrl: https://maas-rhdp.apps.maas.redhatworkshops.io
   apiKey: sk-…           # the virtual key
   model: qwen3-235b-a22b
 deployer:
@@ -205,7 +205,7 @@ omission — each is something that cannot be a resource.
 
 **1. Per-seat MaaS keys.** `sk-oai-…` keys *cannot be known in advance*;
 they only exist once the chain is Ready and the MaaS API mints them. The
-seat chart therefore references the `litellm-api-key` secret but does not
+seat chart therefore references the `maas-api-key` secret but does not
 manage its contents, so a resync cannot overwrite a live key.
 
 ```bash
