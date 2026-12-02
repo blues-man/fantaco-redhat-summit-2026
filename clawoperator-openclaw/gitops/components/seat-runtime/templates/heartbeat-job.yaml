@@ -180,12 +180,22 @@ spec:
                   ' >/dev/null 2>&1; then
                   # VERIFY, never trust the exit code. Anything written into
                   # a pod after creation lands unreliably at fleet scale.
-                  size=$(oc exec deployment/instance -n "$ns" -c gateway -- \
-                          stat -c %s "${HOME_DIR}/workspace/HEARTBEAT.md" 2>/dev/null || echo 0)
-                  if [ "${size:-0}" -gt 0 ] 2>/dev/null; then
+                  # VERIFY BOTH PATHS. Checking only the root one let this
+                  # fail silently on a 10-seat cluster: every
+                  # workspace/HEARTBEAT.md was present, the job went green,
+                  # and workspace/main/HEARTBEAT.md -- the one the UI agent
+                  # `main` reads -- was missing on every seat, leaving the
+                  # heartbeat ARMED at ~40k tokens a poll. The writer above
+                  # swallows errors in a catch(e){}, so its exit code proves
+                  # nothing.
+                  sizes=$(oc exec deployment/instance -n "$ns" -c gateway -- sh -c \
+                          'a=$(stat -c %s "'"${HOME_DIR}"'/workspace/HEARTBEAT.md" 2>/dev/null || echo 0); b=$(stat -c %s "'"${HOME_DIR}"'/workspace/main/HEARTBEAT.md" 2>/dev/null || echo 0); echo "$a $b"' 2>/dev/null || echo "0 0")
+                  size=$(echo "$sizes" | awk '{print $1}')
+                  size_main=$(echo "$sizes" | awk '{print $2}')
+                  if [ "${size:-0}" -gt 0 ] 2>/dev/null && [ "${size_main:-0}" -gt 0 ] 2>/dev/null; then
                     done_=$((done_+1))
                   else
-                    echo "  $ns: wrote HEARTBEAT.md but it is not there"; FAILED+=("$n")
+                    echo "  $ns: HEARTBEAT.md root=${size:-0}b main=${size_main:-0}b — a zero means that agent's heartbeat is still ARMED"; FAILED+=("$n")
                   fi
                 else
                   echo "  $ns: exec failed"; FAILED+=("$n")

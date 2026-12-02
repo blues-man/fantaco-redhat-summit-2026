@@ -6,7 +6,7 @@ description: >-
   Declarative-ish form of manage-heartbeat.sh disable and
   6-inject-enterprise-skills.sh.
 type: application
-version: 0.2.0
+version: 0.3.0
 
 # WHEN YOU EDIT A HOOK SCRIPT IN THIS CHART, BUMP THIS VERSION.
 #
