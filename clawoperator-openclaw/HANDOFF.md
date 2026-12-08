@@ -578,30 +578,20 @@ carry no token usage, so read counts from the API response instead.
 
 ## Order of operations, start to finish
 
-```bash
-./mirror-fantaco-images.sh                     # BEFORE audience-reset
-./extend-cluster.sh 100                        # bare cluster only
-./deploy-observability.sh                      # Loki + Grafana + MLflow
-./maas-bootstrap.sh                            # five prerequisites, see script
-./maas-publish-model.sh                        # needs MAAS_UPSTREAM_API_KEY in .env
-./maas-mint-seat-keys.sh --smoke-test          # proves inference BEFORE 100 seats
-./1-deploy-claw.sh --create-only 1 100
-./audience-reset.sh --site ocp 1 100           # long; verify it exits 0
-./maas-mint-seat-keys.sh --apply 1 100         # per-seat keys; after namespaces exist
-./6-inject-enterprise-skills.sh 1 100
-./enable-dashboard-features.sh                 # Gen AI studio etc — ALL default false
-./deploy-rhoai-observability.sh                # Observe & monitor (needs 3 operators)
-./deploy-rhoai-mlflow.sh                       # prompt registry, or Save prompt 503s
-./deploy-mcp-catalog.sh                        # MCP catalog entries (seat 1 as exemplar)
-./deploy-genai-playground.sh                   # Gen AI Playground on the demo seat
-./manage-heartbeat.sh disable 1 100            # cleaner traces, no idle spend
-./deploy-broker-ocp.sh
-./update-broker-ocp.sh --rotate-status-key     # prints audience + status URLs
-./demo-preflight.sh 1 100                      # expect 19/19 per seat
-```
+**[QUICKSTART.md Section A](QUICKSTART.md) is the runbook.** This file used to
+carry a second copy of the sequence and the two drifted — Section A is the one
+that is maintained, and it includes the seat identities, the RHOAI surfaces and
+the trace migration that this list was missing.
 
-Verify by counting, never by exit code. Several steps here report success while
-having done nothing — that is how 100 seats ended up with invisible skills.
+What belongs here rather than there:
+
+- **Verify by counting, never by exit code.** Several steps report success while
+  having done nothing — that is how 100 seats ended up with invisible skills.
+  `demo-preflight.sh` is the arbiter, 19 checks per seat.
+- **`create-seat-users.sh` before `maas-mint-seat-keys.sh --as-seat`.** The seat
+  identities must exist first or every key is owned by whoever ran the script.
+- **`enable-dashboard-features.sh` after its backends**, not before. A flag
+  without its backend publishes a broken page.
 
 ## MaaS over MaaS, in three steps
 

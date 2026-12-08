@@ -1,5 +1,12 @@
 # Demo Ready Guide
 
+> **Superseded — do not follow this as a runbook.** It describes the original
+> architecture: AWS S3, Route 53, Langfuse, an OpenRouter key, two clusters and
+> the `yougetaclaw.com` domain. The current path is one cluster with in-cluster
+> ODF and MaaS-over-MaaS. Use
+> [QUICKSTART.md Section A](QUICKSTART.md). Kept for the AWS-estate path, which
+> is still documented in QUICKSTART Section H.
+
 Everything needed to go from a fresh OpenShift cluster to a live, demo-ready FantaCo environment.
 
 ---

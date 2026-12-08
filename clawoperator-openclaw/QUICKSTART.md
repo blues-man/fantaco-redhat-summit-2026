@@ -159,29 +159,62 @@ USER_PREFIX=agentic-user ./0-admin-setup.sh 1 100   # operator, UWM, RBAC
 ./mirror-fantaco-images.sh                          # BEFORE any large rollout
 ./deploy-observability.sh                           # Loki + Grafana + MLflow
 
-# -- Phase 2: MaaS over MaaS -------------------------------------------
+# -- Phase 2: seat identities ------------------------------------------
+./create-seat-users.sh --password 'OpenShift5!' 1 100
+#   On ROSA HCP this writes an htpasswd file and prints a `rosa create idp`
+#   command instead of creating the IdP — run that, then carry on.
+
+# -- Phase 3: MaaS over MaaS -------------------------------------------
 ./maas-bootstrap.sh                                 # five prerequisites
 ./maas-publish-model.sh                             # needs MAAS_UPSTREAM_API_KEY
 ./maas-mint-seat-keys.sh --smoke-test               # prove inference BEFORE 100 seats
 
-# -- Phase 3: seats -----------------------------------------------------
+# -- Phase 4: seats -----------------------------------------------------
 ./1-deploy-claw.sh --create-only 1 100
 ./audience-reset.sh --site ocp 1 100                # long; verify it exits 0
 ./set-namespace-quotas.sh 1 100
-./maas-mint-seat-keys.sh --apply 1 100              # per-seat keys
+./maas-mint-seat-keys.sh --apply --as-seat 1 100    # per-seat keys, per-seat owner
 ./6-inject-enterprise-skills.sh 1 100
 ./manage-heartbeat.sh disable 1 100                 # cleaner traces, no idle spend
 
-# -- Phase 4: broker + catalog ------------------------------------------
+# -- Phase 5: RHOAI surfaces --------------------------------------------
+./deploy-rhoai-mlflow.sh 1 100                      # prompt registry CR + workspace labels
+./deploy-rhoai-observability.sh                     # Observe & monitor (installs 3 operators)
+oc apply -f operator-patches/openclaw-mlflow-trace-collector.yaml
+./migrate-traces-to-rhoai-mlflow.sh 1 100           # traces -> RHOAI MLflow
+./enable-dashboard-features.sh                      # LAST: all 7 flags default false
+
+# -- Phase 6: broker + catalog ------------------------------------------
 ./deploy-broker-ocp.sh
 ./update-broker-ocp.sh --rotate-status-key          # prints audience + status URLs
 ./deploy-mcp-catalog.sh                             # MCP catalog (seat 1 as exemplar)
 ./deploy-genai-playground.sh                        # Gen AI Playground on the demo seat
 
-# -- Phase 5: verify ----------------------------------------------------
+# -- Phase 7: verify ----------------------------------------------------
 ./demo-preflight.sh --site ocp 1 100                # expect 19/19 per seat
 ./demo-urls.sh --site ocp
 ```
+
+**Phase 2 comes before Phase 3 for a reason.** `--as-seat` mints each key as
+that seat's own OpenShift user, and those users do not exist on a stock
+cluster — `0-admin-setup.sh` has always bound `claw-user` to an identity that
+was never created. Without them, minting falls back to whoever ran the script
+and all 100 seats collapse into a single `user="cluster-admin"` row in the
+MaaS Usage dashboard.
+
+**`enable-dashboard-features.sh` runs last in Phase 5, not first.** Each flag
+exposes a dashboard page that needs a backend: `promptManagement` and
+`mcpRegistry` want the RHOAI MLflow CR, `observabilityDashboard` wants a real
+metrics stack. Turning a flag on before its backend exists publishes a broken
+page rather than a working one. The dashboard also caches the config — the
+script restarts `rhods-dashboard` for you, but the browser needs a hard
+reload.
+
+Phase 5 is what moves traces off the standalone community MLflow. The gateway
+cannot reach RHOAI MLflow directly — no ServiceAccount token, no
+`service-ca.crt` — so the collector holds the credential and adds the two
+headers MLflow requires. `./migrate-traces-to-rhoai-mlflow.sh --check` reports
+where seats currently point, and `--revert` puts them back.
 
 `extend-cluster.sh` must run **before** `0-admin-setup.sh`: the latter's last
 step grants RBAC *inside* the seat namespaces and dies with
@@ -211,6 +244,24 @@ first *real* inference fails. The smoke test is the only thing that catches it,
 and it tells you the fix if it trips.
 
 See [HANDOFF.md](HANDOFF.md) for the failure modes behind each step.
+
+### Optional: log-based usage dashboards
+
+Per-request token, user and subscription detail, on top of the aggregate
+Usage tab Phase 5 already gives you. **Not part of the demo path, and never
+run before one** — enabling it makes the operator install an EnvoyFilter on
+`openshift-ingress`, the gateway serving all inference and every audience
+route.
+
+```bash
+./deploy-maas-usage-logs.sh --check        # report; changes nothing
+./deploy-maas-usage-logs.sh                # ODF bucket, LokiStack, then the switch
+./fix-maas-key-attribution.sh              # or key_name / key_id log as "-"
+```
+
+The deploy script re-tests inference immediately after flipping the switch
+and tells you to run `--disable` if it does not come back 200. Neither script
+has been run on a cluster yet.
 
 ---
 
