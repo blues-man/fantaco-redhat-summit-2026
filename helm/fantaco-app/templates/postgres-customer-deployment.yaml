@@ -5,6 +5,7 @@ metadata:
   name: {{ .Values.postgresql.customer.name }}
   labels:
     app: {{ .Values.postgresql.customer.name }}
+    app.kubernetes.io/name: postgresql
 spec:
   replicas: {{ .Values.postgresql.customer.replicas }}
   selector:

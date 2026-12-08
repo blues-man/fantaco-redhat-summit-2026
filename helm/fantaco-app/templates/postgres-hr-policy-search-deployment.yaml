@@ -5,6 +5,7 @@ metadata:
   name: {{ .Values.postgresql.hrPolicySearch.name }}
   labels:
     app: {{ .Values.postgresql.hrPolicySearch.name }}
+    app.kubernetes.io/name: postgresql
 spec:
   replicas: {{ .Values.postgresql.hrPolicySearch.replicas }}
   selector:

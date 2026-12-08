@@ -5,6 +5,7 @@ metadata:
   name: {{ .Values.salesorder.name }}
   labels:
     app: {{ .Values.salesorder.name }}
+    app.kubernetes.io/name: python
 spec:
   replicas: {{ .Values.salesorder.replicas }}
   selector:

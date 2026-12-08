@@ -5,6 +5,7 @@ metadata:
   name: {{ .Values.finance.name }}
   labels:
     app: {{ .Values.finance.name }}
+    app.kubernetes.io/name: java
 spec:
   replicas: {{ .Values.finance.replicas }}
   selector:
