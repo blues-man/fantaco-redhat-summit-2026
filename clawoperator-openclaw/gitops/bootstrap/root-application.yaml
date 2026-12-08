@@ -30,7 +30,10 @@ spec:
   project: default
   source:
     repoURL: https://github.com/blues-man/fantaco-redhat-summit-2026.git
-    targetRevision: main
+    # NOT main: this chart does not exist there yet, and Argo fails the
+    # Application with "path does not exist". Change both this and
+    # gitops.revision in values.yaml when the tree merges to main.
+    targetRevision: feat/gitops-openclaw-demo
     path: clawoperator-openclaw/gitops
     helm:
       parameters:

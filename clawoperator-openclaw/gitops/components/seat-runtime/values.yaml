@@ -28,9 +28,11 @@ skills:
   # Where the content comes from. It lives at the repo ROOT
   # (workspace-templates/, claw_skills/), outside this chart, so Helm
   # cannot read it -- the Job fetches the repo archive at the revision
-  # Argo is syncing. One canonical copy, no drift.
+  # Argo is syncing. One canonical copy, no drift. The parent overrides
+  # both of these with openclaw.repoURL/revision, so this pair only
+  # applies when the sub-chart is installed on its own.
   repoUrl: "https://github.com/blues-man/fantaco-redhat-summit-2026"
-  revision: "main"
+  revision: "feat/gitops-openclaw-demo"
   # Only quote-builder is seeded today; claw_skills/ holds others that
   # belong to different demos.
   names:

@@ -43,8 +43,9 @@ app.kubernetes.io/part-of: openclaw-on-openshift
 {{- coalesce .Values.gitops.repoURL .Values.gitops.repoUrl -}}
 {{- end -}}
 
+{{/* Fallback only; the branch that carries this chart, not main. */}}
 {{- define "openclaw.revision" -}}
-{{- .Values.gitops.revision | default "main" -}}
+{{- .Values.gitops.revision | default "feat/gitops-openclaw-demo" -}}
 {{- end -}}
 
 {{/*

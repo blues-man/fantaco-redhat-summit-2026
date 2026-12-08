@@ -22,10 +22,16 @@ point it at this repo, and tick the LiteMaaS box. Nothing else.
 oc apply -f bootstrap/root-application.yaml
 ```
 
-> **Status: not yet synced on a cluster.** Every manifest is a
-> translation of a script or an `operator-patches/` file that works, and
-> the chart renders under a simulated RHDP injection, but the whole has
-> not been through a real order. **Scripts carry Vienna.**
+> **Status: synced once, at one seat.** On `sv68v` — a self-managed
+> OCP-on-AWS (IPI) sandbox, 19/20 Nov — 14 Applications reached
+> Synced+Healthy, preflight passed 19/19, and the MaaS smoke test
+> inferred 200. It has never rendered N seats on a live cluster and has
+> never run on ROSA. See
+> [`HANDOFF-gitops-findings.md`](HANDOFF-gitops-findings.md).
+
+The chart lives **only on `feat/gitops-openclaw-demo`**, so that is
+what `bootstrap/root-application.yaml` and `gitops.revision` point at.
+Both have to change together if the tree is merged to `main`.
 
 ## How RHDP feeds the MaaS key
 

@@ -18,9 +18,12 @@
 # ordered on demo.redhat.com is automatically the branch every child
 # Application reads from — nothing here needs editing per order.
 gitops:
-  # Standalone default, used when nothing is injected.
+  # Standalone default, used when nothing is injected. Every child
+  # Application reads this, so it has to name a branch that actually
+  # carries the chart — main does not yet. Change it here and in
+  # bootstrap/root-application.yaml when the tree merges.
   repoUrl: "https://github.com/blues-man/fantaco-redhat-summit-2026.git"
-  revision: "main"
+  revision: "feat/gitops-openclaw-demo"
   # Path to this chart inside the repo.
   basePath: "clawoperator-openclaw/gitops"
   # RHDP injects these two; leave empty.
