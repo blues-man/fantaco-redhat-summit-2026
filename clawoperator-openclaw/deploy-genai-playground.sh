@@ -125,7 +125,59 @@ echo "  waiting for pgvector..."
 oc rollout status deploy/genai-pgvector -n "$NS" --timeout=300s >/dev/null 2>&1 \
   && ok "pgvector ready" || bad "pgvector did not become ready"
 
-bold "3/3  OGXServer"
+bold "3/4  quota headroom"
+# set-namespace-quotas.sh sizes every seat for a seat: 8 CPU / 10Gi of limits,
+# against a measured 7500m / 8.25Gi of actual seat workload. The playground is
+# an EXTRA workload on this one seat and asks for limits.cpu=2, memory=12Gi --
+# more memory on its own than the whole namespace ceiling. Without this the
+# OGXServer sits at Initializing forever and the only evidence is a
+# FailedCreate event on the ReplicaSet; the CR itself reports nothing.
+QUOTA_TARGET_CPU=16
+QUOTA_TARGET_MEM_GI=32
+QUOTA_TARGET_PODS=24
+QUOTA_TARGET_REQ_CPU=8
+QUOTA_TARGET_REQ_MEM_GI=16
+if oc get resourcequota namespace-quota -n "$NS" >/dev/null 2>&1; then
+  CUR=$(oc get resourcequota namespace-quota -n "$NS" -o jsonpath='{.spec.hard}' 2>/dev/null)
+  # Raise only. A cluster deliberately given more headroom keeps it.
+  NEED=$(printf '%s' "$CUR" | python3 -c '
+import sys, json, re
+def q(v):
+    if not v: return 0.0
+    m = re.match(r"^([0-9.]+)\s*([A-Za-z]*)$", str(v))
+    if not m: return 0.0
+    n, u = float(m.group(1)), m.group(2)
+    return n/1000 if u == "m" else n
+try:
+    h = json.load(sys.stdin)
+except Exception:
+    print("yes"); raise SystemExit
+cpu, mem, pods = q(h.get("limits.cpu")), q(h.get("limits.memory")), q(h.get("pods"))
+rcpu, rmem = q(h.get("requests.cpu")), q(h.get("requests.memory"))
+print("yes" if (cpu < '"$QUOTA_TARGET_CPU"' or mem < '"$QUOTA_TARGET_MEM_GI"'
+                or pods < '"$QUOTA_TARGET_PODS"' or rcpu < '"$QUOTA_TARGET_REQ_CPU"'
+                or rmem < '"$QUOTA_TARGET_REQ_MEM_GI"') else "no")
+' 2>/dev/null)
+  if [ "$NEED" = "yes" ]; then
+    # requests.* matter as much as limits.*: raising only limits lets the pod
+    # past the first rejection and straight into a second one.
+    oc patch resourcequota namespace-quota -n "$NS" --type=merge \
+      -p "{\"spec\":{\"hard\":{\"limits.cpu\":\"${QUOTA_TARGET_CPU}\",\"limits.memory\":\"${QUOTA_TARGET_MEM_GI}Gi\",\"pods\":\"${QUOTA_TARGET_PODS}\",\"requests.cpu\":\"${QUOTA_TARGET_REQ_CPU}\",\"requests.memory\":\"${QUOTA_TARGET_REQ_MEM_GI}Gi\"}}}" >/dev/null 2>&1 \
+      && ok "raised namespace-quota to ${QUOTA_TARGET_CPU} CPU / ${QUOTA_TARGET_MEM_GI}Gi / ${QUOTA_TARGET_PODS} pods" \
+      || bad "could not raise namespace-quota — the OGXServer will stay Initializing"
+    # The ReplicaSet backs off exponentially after FailedCreate, so a quota
+    # raise alone can leave it idle for minutes. Nudge it if it already exists.
+    oc get deploy lsd-genai-playground -n "$NS" >/dev/null 2>&1 \
+      && oc rollout restart deploy/lsd-genai-playground -n "$NS" >/dev/null 2>&1 \
+      && info "nudged the existing deployment out of CreateFailed backoff"
+  else
+    ok "namespace-quota already has room"
+  fi
+else
+  info "no namespace-quota in $NS — nothing to raise"
+fi
+
+bold "4/4  OGXServer"
 oc apply -n "$NS" -f "$MANIFESTS/ogxserver-lsd-genai-playground.json" >/dev/null 2>&1 \
   && ok "applied" || bad "failed"
 

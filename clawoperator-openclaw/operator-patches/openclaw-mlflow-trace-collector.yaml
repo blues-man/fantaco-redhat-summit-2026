@@ -25,6 +25,37 @@
 # x-mlflow-experiment-id; without them you get 400 then 422.
 #
 # compression: none is load-bearing — gzip makes MLflow return HTTP 400.
+# The namespace, ServiceAccount and role binding below are NOT optional
+# scaffolding. Applying only the collector gives a Deployment that scales to 1
+# and never creates a pod: the ReplicaSet reports
+#   FailedCreate ... error looking up service account openclaw-tracing/openclaw-tracing
+# and the OpenTelemetryCollector CR itself says nothing at all. The binding is
+# the same ClusterRole RHOAI's own data-science-collector uses to export traces
+# (update on mlflow.kubeflow.org/experiments).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openclaw-tracing
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: openclaw-tracing
+  namespace: openclaw-tracing
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: openclaw-tracing-mlflow-trace-export
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: data-science-collector-mlflow-trace-export
+subjects:
+  - kind: ServiceAccount
+    name: openclaw-tracing
+    namespace: openclaw-tracing
+---
 apiVersion: opentelemetry.io/v1beta1
 kind: OpenTelemetryCollector
 metadata:

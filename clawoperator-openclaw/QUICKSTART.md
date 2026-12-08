@@ -191,7 +191,7 @@ oc apply -f operator-patches/openclaw-mlflow-trace-collector.yaml
 ./deploy-genai-playground.sh                        # Gen AI Playground on the demo seat
 
 # -- Phase 7: verify ----------------------------------------------------
-./demo-preflight.sh --site ocp 1 100                # expect 19/19 per seat
+./demo-preflight.sh --site ocp 1 100                # expect 21/21 per seat
 ./demo-urls.sh --site ocp
 ```
 

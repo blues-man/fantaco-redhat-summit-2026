@@ -135,8 +135,27 @@ echo "── 1. prerequisite operators ─────────────�
 # installed somewhere else we cannot safely move it, so fall back to patching
 # the NetworkPolicy (step 4 handles that and resolves the namespace itself).
 COO_NS=openshift-cluster-observability-operator
-COO_WHERE=$(oc get csv -A --no-headers 2>/dev/null \
-            | grep -i 'cluster-observability-operator' | awk '{print $1}' | head -1)
+# Resolve COO's home from its SUBSCRIPTION, not from `oc get csv -A`. An
+# AllNamespaces operator has its CSV COPIED into every namespace, so the csv
+# lookup returns whatever sorts first -- on a seat cluster that is
+# `agentic-user1`, and the script then warned that COO was installed somewhere
+# exotic while the subscription sat correctly in openshift-operators
+# (rosa-mzqtl, 2026-12-08). Only the subscription says where it really lives.
+COO_WHERE=$(oc get subscription -A --no-headers 2>/dev/null \
+            | awk '$3 == "cluster-observability-operator" {print $1}' | head -1 || true)
+if [[ -z "$COO_WHERE" ]]; then
+  # No subscription: fall back to a non-copied CSV before concluding it is absent.
+  COO_WHERE=$(oc get csv -A -o json 2>/dev/null | python3 -I -c "
+import json,sys
+try: d=json.load(sys.stdin)
+except Exception: sys.exit()
+for i in d.get('items',[]):
+    m=i.get('metadata',{})
+    if 'cluster-observability-operator' in m.get('name','') \
+       and 'olm.copiedFrom' not in (m.get('annotations') or {}):
+        print(m.get('namespace','')); break
+" 2>/dev/null || true)
+fi
 if [[ -z "$COO_WHERE" ]]; then
   echo "  installing Cluster Observability Operator into $COO_NS"
   cat <<YAML | oc apply -f - >/dev/null
@@ -203,10 +222,17 @@ YAML
   fi
 done
 for _ in $(seq 1 40); do
-  O=$(oc get csv -n openshift-operators --no-headers 2>/dev/null | grep -i opentelemetry | awk '{print $NF}' | head -1)
-  T=$(oc get csv -n openshift-operators --no-headers 2>/dev/null | grep -i tempo | awk '{print $NF}' | head -1)
+  # The `|| true` on each is load-bearing, and for a different reason than the
+  # `if` below. With `set -o pipefail`, a grep that matches NOTHING makes the
+  # whole pipeline return 1, and `set -e` then kills the script on the
+  # assignment itself. That is guaranteed on the first poll of a fresh install,
+  # when no CSV exists yet -- measured on rosa-mzqtl 2026-12-08, where the run
+  # died straight after "installing tempo-product" and the three operators
+  # installed anyway, so a re-run looked like it fixed itself.
+  O=$(oc get csv -n openshift-operators --no-headers 2>/dev/null | grep -i opentelemetry | awk '{print $NF}' | head -1 || true)
+  T=$(oc get csv -n openshift-operators --no-headers 2>/dev/null | grep -i tempo | awk '{print $NF}' | head -1 || true)
   # COO may legitimately live in either namespace, so search cluster-wide.
-  C=$(oc get csv -A --no-headers 2>/dev/null | grep -i cluster-observability | awk '{print $NF}' | head -1)
+  C=$(oc get csv -A --no-headers 2>/dev/null | grep -i cluster-observability | awk '{print $NF}' | head -1 || true)
   # NOT `[[ ... ]] && break`: under `set -e` an AND-list whose test
   # fails returns 1 and kills the script, so the very first poll --
   # before any operator could possibly be Succeeded -- aborted the run.
@@ -311,9 +337,17 @@ oc patch maastenantconfig default-tenant -n models-as-a-service --type merge \
   >/dev/null 2>&1 && ok "MaaS telemetry enabled" || warn "could not patch MaasTenantConfig"
 # The OTel collector's target allocator selects monitors by THIS label across
 # all namespaces. Kuadrant/Istio do not set it themselves.
+# Returns 0 even when the monitor is absent. Without that, the `&&` chain
+# makes the function return 1 for a missing monitor and `set -e` ends the run
+# HERE -- after step 7 has printed its successes, but before the final report,
+# so the script looks like it worked and exits 1. Kuadrant/Istio monitors are
+# legitimately absent on a cluster that has not seen MaaS traffic yet.
 label_mon() {
-  oc label "$1" "$2" -n "$3" monitoring.opendatahub.io/scrape=true --overwrite >/dev/null 2>&1 \
-    && echo "      labelled $3/$2"
+  if oc label "$1" "$2" -n "$3" monitoring.opendatahub.io/scrape=true --overwrite >/dev/null 2>&1; then
+    echo "      labelled $3/$2"
+  else
+    echo "      skipped $3/$2 (not present)"
+  fi
 }
 label_mon podmonitor      kuadrant-limitador-monitor  kuadrant-system
 label_mon podmonitor      istio-pod-monitor           openshift-ingress

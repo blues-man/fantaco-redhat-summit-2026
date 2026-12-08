@@ -587,7 +587,9 @@ What belongs here rather than there:
 
 - **Verify by counting, never by exit code.** Several steps report success while
   having done nothing — that is how 100 seats ended up with invisible skills.
-  `demo-preflight.sh` is the arbiter, 19 checks per seat.
+  `demo-preflight.sh` is the arbiter, 21 checks per seat (measured on
+  rosa-mzqtl, 2026-12-08 — count it from a real run, not from the numbered
+  comments in the script, which stop at 19).
 - **`create-seat-users.sh` before `maas-mint-seat-keys.sh --as-seat`.** The seat
   identities must exist first or every key is owned by whoever ran the script.
 - **`enable-dashboard-features.sh` after its backends**, not before. A flag
