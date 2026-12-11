@@ -387,7 +387,20 @@ print(sum(1 for i in items
   if [[ "$FAILED" == 0 ]]; then
     ok "the cluster works"
     echo
-    note "attendee URL:  $("$SCRIPT_DIR/demo-urls.sh" 2>/dev/null | head -1 || echo "run demo-urls.sh")"
+    # Derived from a live Route rather than re-computed: the audience code is
+    # a hash of the guid, and a second implementation of that derivation is
+    # one more thing that can disagree with the chart. The seat hostnames are
+    # claw-<code>-user<N>, so any one of them carries the answer.
+    local host code broker
+    host=$(oc get route -A -o jsonpath='{range .items[*]}{.spec.host}{"\n"}{end}' 2>/dev/null \
+            | grep -m1 '^claw-[a-z0-9]*-user' || true)
+    code=$(echo "$host" | sed -n 's/^claw-\([a-z0-9]*\)-user.*/\1/p')
+    broker=$(oc get route session-broker -n session-broker -o jsonpath='{.spec.host}' 2>/dev/null || true)
+    if [[ -n "$broker" && -n "$code" ]]; then
+      note "attendee URL:  https://${broker}/${code}"
+    else
+      note "attendee URL:  run demo-urls.sh (broker route or audience code not found)"
+    fi
     return 0
   fi
   bad "$FAILED check(s) failed — the install is NOT done"
