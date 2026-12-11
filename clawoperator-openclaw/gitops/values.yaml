@@ -457,6 +457,16 @@ components:
     # the MCG, openshift-storage.noobaa.io when ODF came from AgnosticV.
     # Set it only when neither is true.
     obcStorageClass: ""
+    # Log COLLECTION: the Cluster Logging Operator, Vector and a
+    # ClusterLogForwarder. Separate from the LokiStack above, which is only
+    # the store -- with this off, Loki is Ready and permanently empty.
+    logging: true
+    # The console "Logs" tab. A UIPlugin, not part of Loki.
+    loggingUiPlugin: true
+    # What makes the MaaS usage dashboards non-empty: Kuadrant observability
+    # plus MaaS telemetry plus the scrape labels. A healthy monitoring stack
+    # proves nothing on its own.
+    maasUsageMetrics: true
     # Verified value from deploy-logs-loki.sh. Not "1x.demo".
     lokiStackSize: "1x.extra-small"
     retentionDays: 3

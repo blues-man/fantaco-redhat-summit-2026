@@ -387,6 +387,11 @@ spec:
           # renders perfectly and is read by nothing.
           loki:
             obcStorageClass: {{ .Values.components.observability.obcStorageClass | default (ternary "openclaw-mcg-pv" "openshift-storage.noobaa.io" .Values.components.odfMcg.enabled) | quote }}
+            uiPlugin: {{ .Values.components.observability.loggingUiPlugin }}
+          logging:
+            enabled: {{ .Values.components.observability.logging }}
+          maasUsageMetrics:
+            enabled: {{ .Values.components.observability.maasUsageMetrics }}
         storage:
           className: {{ .Values.storage.className }}
   destination:

@@ -3,6 +3,26 @@ observability:
   retentionDays: 3
   mlflowStandalone: true
   mlflowRhoai: true
+  # What makes the MaaS usage dashboards non-empty. See
+  # templates/maas-usage-metrics-job.yaml for why two switches AND a label
+  # are all required, and why a healthy monitoring stack proves nothing.
+  maasUsageMetrics:
+    enabled: true
+    kuadrantNamespace: "kuadrant-system"
+    maasNamespace: "models-as-a-service"
+    tenantConfig: "default-tenant"
+    # kind:name:namespace. Kuadrant creates these once observability is on;
+    # the RHOAI collector only scrapes the ones carrying
+    # monitoring.opendatahub.io/scrape=true. Absent entries are skipped, so
+    # listing one a given cluster does not have is harmless.
+    monitors:
+      - "podmonitor:kuadrant-limitador-monitor:kuadrant-system"
+      - "servicemonitor:kuadrant-authorino-monitor:kuadrant-system"
+      - "podmonitor:istio-pod-monitor:openshift-ingress"
+      - "servicemonitor:limitador-operator-monitor:openshift-operators"
+      - "servicemonitor:authorino-operator-monitor:openshift-operators"
+      - "servicemonitor:limitador-metrics:redhat-ods-monitoring"
+
 
   loki:
     enabled: true
@@ -41,6 +61,57 @@ observability:
     # the cluster default, and a wrong-but-overridable value beats a hard
     # failure on the platform these charts actually target.
     storageClassName: "ocs-external-storagecluster-ceph-rbd"
+    # Creates the console "Logs" tab (UIPlugin type: Logging). Without it
+    # the LokiStack is Ready and queryable but no tab appears.
+    uiPlugin: true
+    stackName: "logging-loki"
+    logsLimit: 50
+
+  # ── Collection. The half that was never here. ──────────────────────────
+  #
+  # loki above is the STORE. This is Vector, which reads pod logs and pushes
+  # them into it, and it needs a SECOND operator (Red Hat OpenShift Logging)
+  # plus a ClusterLogForwarder. Without it the LokiStack is Ready, the bucket
+  # is Bound, and `oc get clusterlogforwarder` says "the server doesn't have
+  # a resource type" -- because the CRD comes with that operator.
+  logging:
+    enabled: true
+    # A PREFERENCE, NOT A PIN. The redhat-operators catalog shipped with a
+    # given OCP release carries only a window of these, and hard-pinning is
+    # how the scripts' first 4.22 install died: OLM sat on "no operators
+    # found in channel stable-6.2" and everything downstream failed 300s
+    # later on a CRD that was never installed. Check with
+    #   oc get packagemanifest cluster-logging -n openshift-marketplace \
+    #     -o jsonpath='{.status.defaultChannel}'
+    channel: "stable-6.7"
+    # Vector's identity. Named for what deploy-logs-loki.sh has always
+    # called it, so a cluster built either way looks the same.
+    serviceAccount: "cluster-logging"
+    # READ the logs off the node.
+    collectRoles:
+      - collect-application-logs
+      - collect-infrastructure-logs
+    # WRITE them through the LokiStack gateway, which authorises every push
+    # with a SubjectAccessReview against these exact roles. Omit them and
+    # the collector runs healthy while every line is rejected -- the single
+    # easiest half of this to miss.
+    writeRoles:
+      - logging-collector-logs-writer
+      - cluster-logging-write-application-logs
+      - cluster-logging-write-audit-logs
+      - cluster-logging-write-infrastructure-logs
+    # Audit deliberately absent: it needs its own input and a much bigger
+    # LokiStack, and nothing in this demo reads it.
+    inputs:
+      - application
+      - infrastructure
+    # Who may READ logs in the console. A cluster-admin already passes the
+    # gateway's SubjectAccessReview and needs nothing here; this is for
+    # everyone else. Empty is a safe default.
+    viewGroups: []
+    # 60 x 10s. The Logging CSV can take minutes to register its CRD.
+    waitPolls: 60
+    image: "image-registry.openshift-image-registry.svc:5000/openshift/cli:latest"
 
   mlflow:
     # The standalone server: the OTLP trace backend for the whole demo.
