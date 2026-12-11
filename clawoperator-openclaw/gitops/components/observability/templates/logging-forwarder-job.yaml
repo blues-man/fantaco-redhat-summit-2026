@@ -54,6 +54,15 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["get", "create", "patch", "update"]
+  # The readiness poll at the end reads this. Omitting it does not fail
+  # the hook -- `oc get daemonset` just returns nothing, the counts stay 0,
+  # and the loop burns its full 10 minutes before warning that a collector
+  # which is in fact 16/16 Ready "is not fully ready". Measured on
+  # rosa-4brhx: `oc auth can-i get daemonsets` as this SA answered "no"
+  # while the DaemonSet was green.
+  - apiGroups: ["apps"]
+    resources: ["daemonsets"]
+    verbs: ["get", "list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
