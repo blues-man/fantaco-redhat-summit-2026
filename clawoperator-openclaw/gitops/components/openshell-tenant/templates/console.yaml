@@ -188,9 +188,24 @@ spec:
             - -c
             - |
               set -eu
-              sed "s|\${METRICS_TOKEN}|$(cat /etc/metrics-token/token)|" \
+              # THE TOKEN MAY NOT EXIST YET, AND THAT MUST NOT BLOCK THE POD.
+              # It is minted by the PostSync provisioning hook, which Argo
+              # runs only after every resource in this Application is
+              # healthy -- including this Deployment. Requiring the Secret
+              # here deadlocks a COLD install: pod waits for token, token
+              # waits for sync, sync waits for pod. Measured on rosa-4brhx.
+              # Rendering an empty token costs only the metrics endpoint,
+              # which 400s until the hook rolls this Deployment.
+              TOKEN=""
+              if [ -r /etc/metrics-token/token ]; then
+                TOKEN=$(cat /etc/metrics-token/token)
+                echo "rendered nginx.conf with the metrics token"
+              else
+                echo "metrics token not minted yet; rendering without it."
+                echo "the provisioning hook restarts this pod once it exists."
+              fi
+              sed "s|\${METRICS_TOKEN}|${TOKEN}|" \
                 /etc/nginx-custom/nginx.conf > /etc/nginx-rendered/nginx.conf
-              echo "rendered nginx.conf with the metrics token"
           volumeMounts:
             - name: conf
               mountPath: /etc/nginx-custom
@@ -274,6 +289,10 @@ spec:
         - name: metrics-token
           secret:
             secretName: {{ .Values.console.tokenSecretName | quote }}
+            # optional, for the same reason the initContainer tolerates a
+            # missing file: a required Secret holds the pod at
+            # CreateContainerConfigError and deadlocks the cold install.
+            optional: true
         - name: rendered
           emptyDir: {}
         {{- end }}

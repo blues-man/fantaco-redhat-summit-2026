@@ -342,6 +342,18 @@ spec:
                 fi
                 # Into the environment, so --env-from can pick it up by name.
                 export OPENCLAW_GATEWAY_TOKEN="$TOK"
+
+                # ROLL THE CONSOLE PROXY, because it very likely started
+                # before this Secret existed and baked an empty metrics
+                # token into its rendered nginx.conf. See the initContainer
+                # in templates/console.yaml for why it is allowed to.
+                # Idempotent: a restart of an already-correct pod costs one
+                # rollout, and only the metrics port is affected either way.
+                if oc get deploy openshell-console-proxy -n "$TENANT_NS" >/dev/null 2>&1; then
+                  oc rollout restart deploy/openshell-console-proxy -n "$TENANT_NS" >/dev/null 2>&1 \
+                    && note "rolled the console proxy so it picks up the token" \
+                    || note "could not roll the console proxy; metrics will 400 until it restarts"
+                fi
               fi
 
               # ---- 1. the workspace --------------------------------------
