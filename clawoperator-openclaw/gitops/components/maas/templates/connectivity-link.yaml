@@ -37,6 +37,31 @@ spec:
   source: redhat-operators
   sourceNamespace: openshift-marketplace
   installPlanApproval: Automatic
+  {{/*
+  THE STOCK MEMORY LIMIT DOES NOT SURVIVE A FLEET, and it fails quietly.
+  The operator ships limits.memory 300Mi. On a 100-seat cluster it watches
+  ~20 kinds across 100 namespaces and needs 441Mi just to hold its caches
+  (measured on rosa-4brhx), so it OOMKills while building them -- 46
+  restarts in under seven hours.
+  NOTHING ELSE GOES RED WHEN IT DOES. Inference keeps working, because the
+  data plane is Envoy, Authorino and Limitador and none of them need the
+  operator running. What stops is RECONCILIATION: a new AuthPolicy, a new
+  seat's rate limit, any Kuadrant CR change is simply never programmed,
+  behind a cluster that looks healthy. Exactly the Argo
+  application-controller failure recorded in cluster-prereqs, one layer
+  down.
+  ON THE SUBSCRIPTION, NOT THE DEPLOYMENT. OLM owns that Deployment
+  through the CSV and reverts a direct patch; spec.config.resources is the
+  supported override and survives reconciliation.
+  */}}
+  config:
+    resources:
+      requests:
+        cpu: {{ .Values.maas.connectivityLink.resources.requests.cpu | quote }}
+        memory: {{ .Values.maas.connectivityLink.resources.requests.memory | quote }}
+      limits:
+        cpu: {{ .Values.maas.connectivityLink.resources.limits.cpu | quote }}
+        memory: {{ .Values.maas.connectivityLink.resources.limits.memory | quote }}
 ---
 apiVersion: v1
 kind: Namespace

@@ -180,7 +180,17 @@ spec:
         maxDuration: 2m
 {{- end }}
 
-{{- if .Values.components.clawOperator.enabled }}
+{{/*
+NOT RENDERED FOR A SANDBOXED FLEET, which is now the default.
+The only thing this Application exists to provide is the Claw CRD and the
+controller that reconciles it, and a sandboxed seat creates no Claw CR at
+all -- `helm template` with seats.sandboxed=true emits zero of them. Running
+the operator anyway costs two pods and a CRD that nothing reads, and leaves
+the next reader unsure which path the cluster is actually on.
+Gated on the SAME value the seats read, not on a second flag, so the two
+cannot disagree. Set seats.sandboxed=false to get the operator path back.
+*/}}
+{{- if and .Values.components.clawOperator.enabled (not .Values.seats.sandboxed) }}
 ---
 # claw-operator, in TWO Applications, because config/default does not
 # include the CRDs: `#- ../crd` is commented out in its kustomization,

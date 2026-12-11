@@ -71,6 +71,13 @@ maas:
   connectivityLink:
     enabled: true
     channel: "stable"
+    # Raises the operator above its stock 300Mi, which is not enough to hold
+    # its caches on a fleet -- see templates/connectivity-link.yaml. 441Mi
+    # measured at 100 seats, so 2Gi is roughly 4x headroom and still small
+    # next to what it protects.
+    resources:
+      requests: {cpu: "200m", memory: "512Mi"}
+      limits: {cpu: "1", memory: "2Gi"}
 
 seats:
   count: 1
