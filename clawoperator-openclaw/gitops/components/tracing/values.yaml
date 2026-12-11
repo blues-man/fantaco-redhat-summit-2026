@@ -21,3 +21,5 @@ tracing:
   seats:
     count: 1
     namespacePrefix: "agentic-user"
+    # Seats run in OpenShell sandboxes: skip the per-seat egress policy.
+    sandboxed: false

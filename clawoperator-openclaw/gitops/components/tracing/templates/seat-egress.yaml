@@ -17,6 +17,16 @@ otelcol_receiver_accepted_spans and otelcol_exporter_sent_spans.
 Editing instance-proxy-config is also pointless: the Claw operator
 reconciles it back and the CR exposes no allowlist field.
 */}}
+{{/*
+NOT RENDERED FOR A SANDBOXED SEAT. There is no `app: claw` gateway pod to
+select, and nothing to open egress for: a sandbox workload pod has NO direct
+egress at all -- openshell-sandbox-workloads denies it outright and every
+outbound connection is made BY the supervisor, which is unrestricted. So this
+policy would select nothing and read, to the next person, as the thing that
+makes tracing work. components/openshell-tenant explains the same point at
+length.
+*/}}
+{{- if not .Values.tracing.seats.sandboxed }}
 {{- range $i := until (int .Values.tracing.seats.count) }}
 {{- $n := add $i 1 }}
 ---
@@ -46,4 +56,5 @@ spec:
           protocol: TCP
         - port: 4317
           protocol: TCP
+{{- end }}
 {{- end }}

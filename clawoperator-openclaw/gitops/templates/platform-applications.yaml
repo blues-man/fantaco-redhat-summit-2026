@@ -613,6 +613,7 @@ spec:
           seats:
             count: {{ include "openclaw.seatCount" . }}
             namespacePrefix: {{ .Values.seats.namespacePrefix }}
+            sandboxed: {{ and .Values.components.openshell.enabled .Values.seats.sandboxed }}
   destination:
     server: https://kubernetes.default.svc
     namespace: {{ .Values.components.tracing.namespace }}
