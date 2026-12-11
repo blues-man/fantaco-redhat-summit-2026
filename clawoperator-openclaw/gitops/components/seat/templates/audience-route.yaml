@@ -1,3 +1,18 @@
+{{/*
+SKIPPED ENTIRELY FOR A SANDBOXED SEAT.
+
+seat.sandboxed means this seat's claw runs inside an OpenShell sandbox
+(components/openshell-tenant) instead of on the claw-operator, so there is no
+Claw CR, no `instance` Deployment and no `instance` Service for any of this to
+point at. Rendering it anyway is not harmless: the audience Route would 503
+against a Service that does not exist, and the NetworkPolicies and the
+ServiceMonitor would select pods that are never created -- all of which reads
+as a broken seat rather than one that deliberately has no operator claw.
+
+The flag is a CUTOVER TOOL, not a supported two-path configuration: when the
+default flips, this gate and the operator path go together.
+*/}}
+{{- if not .Values.seat.sandboxed }}
 {{- if .Values.audience.enabled }}
 ---
 # The route attendees actually use.
@@ -32,4 +47,5 @@ spec:
   tls:
     termination: edge
     insecureEdgeTerminationPolicy: Redirect
+{{- end }}
 {{- end }}

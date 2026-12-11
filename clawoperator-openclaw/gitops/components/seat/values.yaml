@@ -1,4 +1,13 @@
 seat:
+  # THIS SEAT'S CLAW RUNS IN AN OPENSHELL SANDBOX, not on the claw-operator.
+  #
+  # Skips the Claw CR, the audience Route, the NetworkPolicies and the
+  # ServiceMonitor -- everything that points at an `instance` Deployment that
+  # a sandboxed seat never has. components/openshell-tenant provides the
+  # replacements, and templates/seat-applicationsets.yaml reads the SAME
+  # seats.sandboxed value for both, so a seat cannot end up with an operator
+  # Console and a sandboxed one at once.
+  sandboxed: false
   index: "1"
   namespace: "agentic-user1"
   username: "agentic-user1"

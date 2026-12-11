@@ -131,6 +131,25 @@ seats:
   # on every sync. Pin it if the broker has already issued one.
   audienceCode: ""
 
+  # EVERY SEAT'S CLAW RUNS IN AN OPENSHELL SANDBOX instead of on the
+  # claw-operator. Needs components.openshell.enabled.
+  #
+  # ONE KNOB, THREE READERS, which is the point: components/seat reads it as
+  # seat.sandboxed and skips the Claw CR, the audience Route, the
+  # NetworkPolicies and the ServiceMonitor; the seats-openshell
+  # ApplicationSet reads it as its own on/off; and both read it from HERE, so
+  # a seat can never end up with an operator Console and a sandboxed one at
+  # once -- two URLs for one claw, one of them unsandboxed.
+  #
+  # NOT A LIVE-SAFE FLIP on a running fleet: the operator claws are pruned
+  # and the sandboxes are provisioned from scratch, so every seat's
+  # conversation history and workspace go with it.
+  #
+  # components.seatRuntime must be OFF when this is on. That hook execs into
+  # an operator gateway pod that a sandboxed seat does not have; the sandbox
+  # gets its skills and templates from components/openshell-tenant instead.
+  sandboxed: false
+
   # The seat login password, ONE value for all seats.
   #
   # Deliberately independent of which identity provider supplies the
@@ -298,6 +317,18 @@ maas:
   # *.apps.<domain> in openshift-ingress. Find yours with:
   #   oc get ingresscontroller default -n openshift-ingress-operator \
   #     -o jsonpath='{.spec.defaultCertificate.name}'
+  #
+  # THIS DEFAULT IS WRONG ON ROSA, and it fails in the expensive direction.
+  # ROSA names the secret after the internal cluster id --
+  # <cluster-id>-primary-cert-bundle-secret -- so this value resolves to
+  # nothing and the Gateway sits at "invalid certificate reference". A
+  # Degraded resource holds its sync wave, so the ENTIRE MaaS chain below it
+  # reads Missing rather than broken, and the PostSync hook that annotates
+  # the Authorino Service never runs either -- which presents as the
+  # Authorino TLS deadlock rather than as a certificate name.
+  # Measured on rosa-4brhx 2026-12-11. Run the command above and pass the
+  # answer; there is nothing to auto-detect from, because Argo renders Helm
+  # client-side and `lookup` is empty there.
   tlsSecretName: "cert-manager-ingress-cert"
   # GatewayClass on controller openshift.io/gateway-controller/v1. On RHOAI
   # clusters this is usually data-science-gateway-class rather than
@@ -559,6 +590,123 @@ components:
     # "missing from the archive" with a perfectly correct URL.
     templatesPath: "clawoperator-openclaw/workspace-templates"
     skillsPath: "claw_skills"
+
+  # ============================================================
+  # OpenShell agent sandboxing (optional add-on)
+  # ============================================================
+  #
+  # ONE gateway for the whole cluster, with a WORKSPACE PER TENANT -- not a
+  # gateway per user. That is not a preference, it is what the product allows:
+  # the OpenShell Console is one-dashboard-to-one-gateway by design (its ADR
+  # 0001; backend/cmd/server/main.go takes a single -gateway-url and there is
+  # no gateway picker anywhere in the UI). "Every user's gateway on one
+  # dashboard" cannot be expressed. The workspace IS OpenShell's tenancy
+  # primitive, and four list RPCs take an all-workspaces scope for platform
+  # admins, which is what makes one central page possible.
+  #
+  # The cost, stated plainly: server.sandboxNamespace is ONE gateway-level
+  # value, so every tenant's sandbox pods land in the openshell namespace, not
+  # in the tenant's own. Tenant ResourceQuotas and tenant NetworkPolicies do
+  # NOT apply to them. What separates tenants is workspace membership plus the
+  # policy the supervisor enforces inside each sandbox.
+  openshell:
+    enabled: true
+    # The gateway chart comes from GIT BY TAG, not from an OCI registry.
+    # This repo registers no OCI Helm repository and already renders upstream
+    # charts from git this way (claw-operator, mlflow).
+    gatewayRepoUrl: "https://github.com/NVIDIA/OpenShell.git"
+    # PINNED, and the CLI version in components/openshell/values.yaml must
+    # track it: a 0.0.x CLI against a 0.1.x gateway fails with "missing
+    # authorization header". fedaura verified 0.1.3; this is 0.1.9, which the
+    # Console's own CI pins against (deploy/ci/gateway-pins.json). If 0.1.9
+    # misbehaves, the known-good fallback pair is gateway 0.1.3 + console
+    # 0.1.3.
+    gatewayRevision: "v0.1.9"
+    gatewayPath: "deploy/helm/openshell"
+    # WHERE EVERY TENANT'S SANDBOX PODS RUN. One of "shared", "operator" or
+    # "managed", passed to the gateway chart as
+    # server.drivers.kubernetes.workspaceMode.
+    #
+    # "shared" is upstream's default and what this demo ran first: one
+    # namespace, `namespace` below, for every tenant. It works, and it costs
+    # the thing ADR A10 recorded -- a seat's ResourceQuota and NetworkPolicies
+    # stop applying to its own claw, because the claw is not in the seat's
+    # namespace.
+    #
+    # "operator" is the fix, and it is the one this repo wants: the driver maps
+    # each workspace onto an EXISTING namespace carrying
+    # operatorNamespaceLabel. `openshellTenant.workspace` is already named
+    # after the tenant namespace, so a seat's claw lands beside its own
+    # FantaCo and MCP pods, inside its own quota.
+    #
+    # CHANGING THIS IS NOT A LIVE-SAFE EDIT. Upstream does not migrate
+    # sandboxes across modes: every existing sandbox has to be deleted first
+    # and re-provisioned afterwards, so the claws go down for the duration.
+    # The gateway also rolls, because its TOML changes.
+    #
+    # ONE CONSTRAINT COMES WITH IT: in operator mode the workspace name has to
+    # equal the namespace, and `openshellTenant.workspace` hashes any namespace
+    # longer than 19 characters. RHDP's `user-xxxxx-claws` is 16, so the
+    # standard naming fits -- a longer tenant namespace would silently stop
+    # resolving and that helper must change first.
+    workspaceMode: "shared"
+    # Consumed only when workspaceMode is "operator". Deliberately the label
+    # the tenant namespaces ALREADY carry, so nothing has to add a label to a
+    # namespace this chart does not own -- two owners for one object is how a
+    # quota ends up flapping between two values every sync.
+    operatorNamespaceLabel: "demo.redhat.com/application=openclaw-on-openshift"
+    # agent-sandbox-operator. preview-0.9 is the only channel it publishes.
+    channel: "preview-0.9"
+    # One pod carrying the pinned CLI, so a human (or verify-openshell.sh) can
+    # drive the gateway with `oc exec`. This demo has no workbench, which is
+    # where the reference script ran the CLI.
+    toolsPod: true
+    # The gateway's credential-storage key-encryption key, minted ONCE by a
+    # create-if-absent hook instead of by the upstream chart.
+    #
+    # The chart's own template regenerates it on every Argo sync -- it keeps a
+    # value stable with `lookup`, which returns nothing when Helm renders
+    # client-side, so `randBytes 32` wins every time. Nothing fails at sync:
+    # the gateway rolls and reports Healthy, and then every `sandbox start`
+    # returns "default credential storage object was encrypted with a different
+    # key-encryption key" because the store on the PVC was written under the
+    # previous key. Measured on cluster-dm7hf 2026-12-03.
+    #
+    # FORWARDED TO TWO PLACES from here: credentialStorage.secretName on
+    # components/openshell (which mints it) and
+    # server.credentialStorage.existingSecret on the gateway chart (which
+    # mounts it). Do not rename it in one of them -- see ADR A9.
+    #
+    # TREAT AS UN-ROTATABLE. Changing this value orphans the credential store;
+    # recovery means deleting the store from the gateway PVC and recreating
+    # every sandbox.
+    #
+    # EMPTY MEANS "let the chart generate it", which is the regenerating
+    # behaviour above and is correct only outside Argo. It is one knob rather
+    # than a knob plus an enable flag because the two could disagree, and a
+    # gateway pointed at a Secret no hook minted sits in ContainerCreating.
+    credentialKekSecret: "openshell-credential-kek"
+
+  # The central dashboard: every tenant's workspace, every sandbox, and the
+  # policy each one is running, on one page.
+  #
+  # NOT the upstream chart, and that is forced rather than chosen. Upstream's
+  # deployment template hardcodes AUTH_DISABLED "false" and its _helpers.tpl
+  # fails the render without an OIDC issuer and a console-oidc Secret, so the
+  # chart cannot be installed without standing up a second IdP. We run the
+  # published image with AUTH_DISABLED=true bound to loopback, behind an
+  # OpenShift oauth-proxy sidecar, so sign-in is the viewer's own OpenShift
+  # account and no new IdP exists.
+  #
+  # What that trades away is per-user identity INSIDE the dashboard: everyone
+  # who gets past oauth-proxy is a platform admin there, so the per-workspace
+  # separation the page shows is data, not enforcement. Acceptable for a demo
+  # whose viewers are already cluster admins; not acceptable for a shared
+  # environment. See ADR.
+  openshellConsole:
+    enabled: true
+    # A 0.1.x console serves any 0.1.x gateway (its ADR 0005).
+    image: "quay.io/ai-openshell/console:0.1.5"
 
   # The seat ApplicationSets. Wave 10.
   seats:

@@ -63,6 +63,31 @@ rather than a hardcoded basePath.
 {{- end -}}
 
 {{/*
+The audience code, A SECOND COPY of components/seat/templates/_helpers.tpl's
+`seat.audienceCode`, and the two must derive the same five characters.
+
+This copy exists because a SANDBOXED seat has no Claw CR and no audience
+Route: the OpenShell Console Route is the attendee's entry point instead, and
+seat-applicationsets.yaml has to build that hostname HERE, at parent-render
+time, before the ApplicationSet substitutes the seat number.
+
+The shapes also have to match, not just the code. broker-pg derives the
+audience id for the whole room from the first route's hostname
+(`/^claw-([a-z0-9]+)-/` in broker-pg/app.js), so a sandboxed seat registered
+under any other shape gives the broker a null audience and takes the shared
+/<code> URL down for every seat.
+
+ADR A9: grep for every copy before changing either.
+*/}}
+{{- define "openclaw.audienceCode" -}}
+{{- if .Values.seats.audienceCode -}}
+{{- .Values.seats.audienceCode -}}
+{{- else -}}
+{{- printf "%s-audience" (include "openclaw.guid" .) | sha256sum | trunc 5 -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Seat count.
 
 Precedence: an explicit seats.count wins (someone deliberately set it),
