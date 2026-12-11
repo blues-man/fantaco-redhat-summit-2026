@@ -141,14 +141,23 @@ seats:
   # a seat can never end up with an operator Console and a sandboxed one at
   # once -- two URLs for one claw, one of them unsandboxed.
   #
-  # NOT A LIVE-SAFE FLIP on a running fleet: the operator claws are pruned
-  # and the sandboxes are provisioned from scratch, so every seat's
-  # conversation history and workspace go with it.
+  # TRUE IS THE DEFAULT, because the claw-operator path is gone -- Natale,
+  # 11 Dec 2026. There is no point introducing GitOps around a path that is
+  # being retired, so false remains only for comparing against the old
+  # shape and nothing is being kept working on that side.
   #
-  # components.seatRuntime must be OFF when this is on. That hook execs into
-  # an operator gateway pod that a sandboxed seat does not have; the sandbox
-  # gets its skills and templates from components/openshell-tenant instead.
-  sandboxed: false
+  # NOT A LIVE-SAFE FLIP on a running fleet, in EITHER direction.
+  # false -> true prunes the operator claws and provisions sandboxes from
+  # scratch, so every seat's conversation history and workspace go with it.
+  # true -> false is worse: the seats-openshell ApplicationSet carries
+  # prune: false, so each seat's Console and Route are left standing while
+  # the seat chart creates a Claw CR beside them -- two URLs for one
+  # attendee, one of them unsandboxed.
+  #
+  # seat-runtime and claw-operator both stop rendering when this is on, and
+  # they read it from HERE rather than from their own flags, so no pair of
+  # values can disagree about which path the cluster is on.
+  sandboxed: true
 
   # The seat login password, ONE value for all seats.
   #
