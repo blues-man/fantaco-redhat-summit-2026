@@ -1,0 +1,428 @@
+#!/usr/bin/env bash
+# install-gitops.sh — the whole demo, from one Application.
+#
+# This replaces Section A of QUICKSTART.md: instead of running forty scripts in
+# the right order, install OpenShift GitOps and apply one root Application. The
+# chart under gitops/ is then responsible for everything, and `oc get
+# applications` is the state of the install.
+#
+# WHAT THIS SCRIPT IS FOR, given the chart does the work. Four things that Argo
+# genuinely cannot do for itself:
+#
+#  1. BOOTSTRAP. Argo cannot install Argo. The operator, its Subscription, and
+#     cluster-admin for its controller have to exist first — the chart creates
+#     operators, CRDs and namespaces, which a namespace-scoped controller
+#     cannot.
+#  2. DISCOVERY. Argo renders Helm CLIENT-SIDE, so `lookup` always returns
+#     empty and the chart cannot read anything off the cluster it is about to
+#     configure. Four values therefore have to be handed in, and getting any of
+#     them wrong fails far from the cause — see discover() below.
+#  3. THE ONE CREDENTIAL. The upstream MaaS key cannot live in git.
+#  4. HOSTED CONTROL PLANES. On ROSA HCP `oauth/cluster` cannot be modified
+#     from inside the cluster at all, so seat identities need `rosa` from a
+#     machine that can reach the management side.
+#
+# AND READINESS, WHICH IS THE PART WORTH READING. `--wait` does NOT stop at
+# "every Application is green", because on rosa-4brhx 418 of 419 Applications
+# were Synced+Healthy while the MaaS chain was dead, Loki was empty, the usage
+# dashboard read zero and a console proxy was deadlocked. Argo reports whether
+# it applied what git says; it cannot report whether the result works. So
+# --wait ends by proving function: an inference call, a sandbox count, a key
+# count, a collector, a scrape label.
+#
+# Usage:
+#   ./install-gitops.sh                  # install, then wait and verify
+#   ./install-gitops.sh --check          # report what it WOULD do, change nothing
+#   ./install-gitops.sh --wait           # skip install, watch and verify
+#   ./install-gitops.sh --verify         # run the functional checks once and exit
+#   ./install-gitops.sh --seats 100      # seat count (default: $SEATS, else 1)
+#
+# Nothing here is destructive: every step is create-if-absent or a merge patch,
+# and re-running it is how you pick up a changed value.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ARGO_NS=openshift-gitops
+APP_NAME=openclaw-on-openshift
+CHART_PATH=clawoperator-openclaw/gitops
+MODE=install
+SEATS="${SEATS:-}"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --check)   MODE=check ;;
+    --wait)    MODE=wait ;;
+    --verify)  MODE=verify ;;
+    --seats)   SEATS="${2:-}"; shift ;;
+    -h|--help) sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "Unknown flag: $1" >&2; exit 1 ;;
+  esac
+  shift
+done
+
+for c in oc python3; do
+  command -v "$c" >/dev/null || { echo "Missing $c" >&2; exit 1; }
+done
+oc whoami >/dev/null || { echo "Not logged in. Run cluster-login.sh first." >&2; exit 1; }
+
+GREEN=$'\033[0;32m'; RED=$'\033[0;31m'; YEL=$'\033[0;33m'; DIM=$'\033[2m'; RST=$'\033[0m'
+ok()   { echo "  ${GREEN}✓${RST} $*"; }
+bad()  { echo "  ${RED}✗${RST} $*"; }
+warn() { echo "  ${YEL}!${RST} $*"; }
+note() { echo "  ${DIM}$*${RST}"; }
+hdr()  { echo; echo "── $* ──────────────────────────────────────────" ; }
+
+FAILED=0
+fail() { bad "$*"; FAILED=$((FAILED + 1)); }
+
+# ── The one credential ───────────────────────────────────────────────────────
+# Same .env every other script in this directory reads. Deliberately refused
+# rather than defaulted: with no key the chart does not render the MaaS
+# Application AT ALL, which is correct behaviour and completely silent — you
+# get a cluster that installs cleanly and fails on the first inference.
+[[ -f "$SCRIPT_DIR/../.env" ]] && . "$SCRIPT_DIR/../.env"
+MAAS_KEY="${MAAS_UPSTREAM_API_KEY:-}"
+
+# ── Discovery ────────────────────────────────────────────────────────────────
+# Every value here exists because Helm cannot find it out for itself under
+# Argo, and every one of them has a measured failure attached.
+discover() {
+  APPS_DOMAIN=$(oc get ingresses.config/cluster -o jsonpath='{.spec.domain}' 2>/dev/null || true)
+
+  # The GUID seeds deterministic database passwords and the audience code, so
+  # it must be stable across re-runs. The apps domain carries it on every
+  # cluster shape this demo runs on: apps.<guid>.<base> on RHDP,
+  # apps.rosa.rosa-<guid>.<base> on ROSA.
+  GUID="${GUID:-}"
+  if [[ -z "$GUID" ]]; then
+    GUID=$(echo "$APPS_DOMAIN" | sed -n 's/^apps\.\(rosa\.\)\{0,1\}\(rosa-\)\{0,1\}\([a-z0-9]\{4,6\}\)\..*/\3/p')
+  fi
+
+  # THE ROSA TRAP, and it is expensive. The chart defaults this to
+  # cert-manager-ingress-cert, which is what cert-manager creates on an RHDP
+  # sandbox. ROSA names it after the internal cluster id instead, so the
+  # default resolves to nothing, the MaaS Gateway sits at "invalid certificate
+  # reference", and A DEGRADED RESOURCE HOLDS ITS SYNC WAVE — the whole MaaS
+  # chain below it reads Missing rather than broken, and the PostSync hook that
+  # annotates the Authorino Service never runs either. That last part presents
+  # as an Authorino TLS deadlock, four layers from the actual cause.
+  TLS_SECRET=$(oc get ingresscontroller default -n openshift-ingress-operator \
+                 -o jsonpath='{.spec.defaultCertificate.name}' 2>/dev/null || true)
+
+  # LokiStack's CRD REQUIRES spec.storageClassName and rejects the object
+  # without it — unlike a PVC, which may omit it and take the cluster default.
+  # So an empty value here is a hard failure later, not a fallback.
+  STORAGE_CLASS="${STORAGE_CLASS:-}"
+  if [[ -z "$STORAGE_CLASS" ]]; then
+    STORAGE_CLASS=$(oc get sc -o jsonpath='{range .items[?(@.metadata.annotations.storageclass\.kubernetes\.io/is-default-class=="true")]}{.metadata.name}{"\n"}{end}' 2>/dev/null | head -1)
+  fi
+
+  # Full ODF may already be installed (AgnosticV/RHDP does it). Two installs
+  # brick openshift-storage, so the chart's own MCG is opt-in and this decides.
+  #
+  # THE TEST IS StorageCluster, NOT THE noobaa StorageClass, and the difference
+  # matters on every re-run. The chart's own standalone MCG creates a NooBaa CR
+  # and an openshift-storage.noobaa.io StorageClass but NO StorageCluster — so
+  # keying off the StorageClass would see the chart's own work, decide ODF was
+  # already present, set this false, and the next sync would prune the NooBaa
+  # that Loki's bucket is sitting on. Detect the thing only a full ODF install
+  # creates.
+  if [[ -n "$(oc get storagecluster -A --no-headers 2>/dev/null)" ]]; then
+    ODF_MCG=false
+  else
+    ODF_MCG=true
+  fi
+
+  # External == a hosted control plane (ROSA HCP). oauth/cluster cannot be
+  # modified from inside, so seat identities need `rosa` from the bastion.
+  TOPOLOGY=$(oc get infrastructure cluster -o jsonpath='{.status.controlPlaneTopology}' 2>/dev/null || true)
+
+  SEATS="${SEATS:-1}"
+}
+
+report_discovery() {
+  hdr "discovered"
+  [[ -n "$APPS_DOMAIN"   ]] && ok "apps domain      $APPS_DOMAIN"        || fail "apps domain      could not read ingresses.config/cluster"
+  [[ -n "$GUID"          ]] && ok "guid             $GUID"               || fail "guid             not derivable from the domain; export GUID=..."
+  [[ -n "$TLS_SECRET"    ]] && ok "ingress cert     $TLS_SECRET"         || warn "ingress cert     none set; the chart default will be used and is wrong on ROSA"
+  [[ -n "$STORAGE_CLASS" ]] && ok "storage class    $STORAGE_CLASS"      || fail "storage class    no default StorageClass; export STORAGE_CLASS=..."
+  ok "seats            $SEATS"
+  ok "chart MCG        $ODF_MCG $( [[ "$ODF_MCG" == false ]] && echo '(ODF already present)')"
+  ok "control plane    ${TOPOLOGY:-unknown}"
+  if [[ -n "$MAAS_KEY" ]]; then
+    ok "upstream MaaS key present (${#MAAS_KEY} chars)"
+  else
+    fail "upstream MaaS key MISSING — set MAAS_UPSTREAM_API_KEY in ../.env"
+    note "Without it the MaaS Application is not rendered at all. The install"
+    note "will look clean and the first inference will fail."
+  fi
+}
+
+# ── Argo CD ──────────────────────────────────────────────────────────────────
+install_argocd() {
+  hdr "OpenShift GitOps"
+  if oc get deployment "${ARGO_NS}-application-controller" -n "$ARGO_NS" >/dev/null 2>&1 \
+     || oc get statefulset "${ARGO_NS}-application-controller" -n "$ARGO_NS" >/dev/null 2>&1; then
+    ok "already installed"
+  else
+    oc apply -f - >/dev/null <<EOF
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: openshift-gitops-operator
+  namespace: openshift-operators
+spec:
+  channel: latest
+  installPlanApproval: Automatic
+  name: openshift-gitops-operator
+  source: redhat-operators
+  sourceNamespace: openshift-marketplace
+EOF
+    ok "subscription created"
+    local i
+    for i in $(seq 1 60); do
+      oc get statefulset "${ARGO_NS}-application-controller" -n "$ARGO_NS" >/dev/null 2>&1 && break
+      [[ "$i" == 60 ]] && { fail "Argo CD did not appear in 10 minutes"; return 1; }
+      sleep 10
+    done
+    ok "Argo CD up after $((i * 10))s"
+  fi
+
+  # CLUSTER-ADMIN, AND IT IS NOT OPTIONAL. The chart installs operators,
+  # creates CRDs and makes namespaces; the default namespace-scoped controller
+  # cannot do any of it, and the failure reads as a pile of unrelated
+  # "forbidden" messages across a dozen Applications.
+  local sa
+  for sa in argocd-application-controller argocd-server; do
+    if oc get clusterrolebinding 2>/dev/null \
+         | grep -q "${ARGO_NS}-${sa}"; then
+      ok "cluster-admin: $sa"
+    else
+      oc adm policy add-cluster-role-to-user cluster-admin \
+        -z "${ARGO_NS}-${sa}" -n "$ARGO_NS" >/dev/null 2>&1 \
+        && ok "cluster-admin granted: $sa" \
+        || fail "could not grant cluster-admin to $sa"
+    fi
+  done
+}
+
+# ── The one apply ────────────────────────────────────────────────────────────
+apply_root() {
+  hdr "root Application"
+  # Written through a temp file rather than a pipe so the key never appears in
+  # `ps`, and removed immediately afterwards.
+  local f; f=$(mktemp); chmod 600 "$f"
+  cat > "$f" <<EOF
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: $APP_NAME
+  namespace: $ARGO_NS
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: ${GITOPS_REPO:-https://github.com/blues-man/fantaco-redhat-summit-2026.git}
+    targetRevision: ${GITOPS_REVISION:-feat/gitops-openclaw-demo}
+    path: $CHART_PATH
+    helm:
+      parameters:
+        - name: seats.count
+          value: "$SEATS"
+        - name: deployer.guid
+          value: "$GUID"
+        - name: deployer.domain
+          value: "$APPS_DOMAIN"
+        - name: storage.className
+          value: "$STORAGE_CLASS"
+        - name: components.odfMcg.enabled
+          value: "$ODF_MCG"
+$( [[ -n "$TLS_SECRET" ]] && printf '        - name: maas.tlsSecretName\n          value: "%s"\n' "$TLS_SECRET" )
+        - name: maas.upstreamApiKey
+          value: "$MAAS_KEY"
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: $ARGO_NS
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+EOF
+  oc apply -f "$f" >/dev/null && ok "applied $APP_NAME"
+  rm -f "$f"
+  note "everything else is a consequence of this one object"
+}
+
+# ── Hosted control planes ────────────────────────────────────────────────────
+rosa_idp_hint() {
+  [[ "$TOPOLOGY" != "External" ]] && return 0
+  hdr "seat identities (hosted control plane)"
+  warn "oauth/cluster cannot be modified from inside this cluster."
+  note "The chart writes the htpasswd data to secret/htpass-seat-users and stops."
+  note "Seat MaaS keys are minted AS each seat, so without an IdP every key"
+  note "fails to mint and usage attribution collapses into one row."
+  note ""
+  note "From a machine with the rosa CLI, once the secret exists:"
+  note "  oc get secret htpass-seat-users -n openshift-config \\"
+  note "    -o jsonpath='{.data.htpasswd}' | base64 -d > /tmp/seats.htpasswd"
+  note "  rosa create idp -c <cluster> --type=htpasswd --name=seats \\"
+  note "    --from-file=/tmp/seats.htpasswd && rm -f /tmp/seats.htpasswd"
+}
+
+# ── Waiting ──────────────────────────────────────────────────────────────────
+# broker-build is EXCLUDED on purpose and is not a bug: its PipelineRun is
+# created by a hook because OpenShift GitOps excludes tekton.dev/PipelineRun
+# from sync, so the Application reports OutOfSync for ever while being
+# perfectly healthy. Counting it would mean this never returns.
+not_green() {
+  oc get applications -n "$ARGO_NS" --no-headers \
+     -o custom-columns='N:.metadata.name,S:.status.sync.status,H:.status.health.status' 2>/dev/null \
+    | grep -v 'broker-build' \
+    | grep -cv 'Synced  *Healthy' || true
+}
+
+wait_for_argo() {
+  hdr "waiting for Argo"
+  local i n last=-1
+  for i in $(seq 1 120); do
+    n=$(not_green)
+    if [[ "$n" != "$last" ]]; then
+      echo "  $(date +%H:%M:%S)  $n Application(s) not yet Synced+Healthy"
+      last=$n
+    fi
+    [[ "$n" == "0" ]] && { ok "all Applications green after ~$((i * 15))s"; return 0; }
+    sleep 15
+  done
+  warn "still $n not green after 30 minutes — see what is stuck with:"
+  note "  oc get applications -n $ARGO_NS | grep -v 'Synced  *Healthy'"
+  return 1
+}
+
+# ── Verification ─────────────────────────────────────────────────────────────
+# THE POINT OF THIS SCRIPT'S EXISTENCE. Argo green means "I applied what git
+# says". Each check below corresponds to something that was green and broken
+# on a real cluster.
+verify() {
+  hdr "does it actually work"
+  local want="$SEATS"
+
+  local n; n=$(not_green)
+  [[ "$n" == "0" ]] && ok "Applications: all green (broker-build excluded, see note)" \
+                    || fail "Applications: $n not Synced+Healthy"
+
+  # Sandboxes. `oc get sandboxes` prints no phase column, so read the Ready
+  # condition — counting rows would call a CreateContainerConfigError healthy.
+  local ready
+  ready=$(oc get sandboxes -n openshell -o json 2>/dev/null | python3 -I -c '
+import sys, json
+try: items = json.load(sys.stdin)["items"]
+except Exception: print(0); raise SystemExit
+print(sum(1 for i in items
+          for c in i.get("status", {}).get("conditions", [])
+          if c.get("type") == "Ready" and c.get("status") == "True"))' 2>/dev/null || echo 0)
+  [[ "$ready" == "$want" ]] && ok "sandboxes Ready: $ready/$want" \
+                            || fail "sandboxes Ready: $ready/$want"
+
+  local proxies
+  proxies=$(oc get deploy -A --no-headers 2>/dev/null | grep -c 'openshell-console-proxy.* 1/1' || true)
+  [[ "$proxies" == "$want" ]] && ok "console proxies ready: $proxies/$want" \
+                              || fail "console proxies ready: $proxies/$want"
+
+  # Keys cannot be known in advance; the Job mints them. A seat without one
+  # sits at CredentialsResolved=False behind a green Application.
+  local keys
+  keys=$(oc get secret -A --no-headers 2>/dev/null | grep -c '^agentic-user.* maas-api-key' || true)
+  [[ "$keys" == "$want" ]] && ok "per-seat MaaS keys: $keys/$want" \
+                           || fail "per-seat MaaS keys: $keys/$want"
+
+  # THE ONLY CHECK THAT PROVES THE MODEL CHAIN. Everything upstream of it can
+  # be Ready while the gateway answers 503 or the key was never valid.
+  local key code
+  key=$(oc get secret maas-api-key -n agentic-user1 -o jsonpath='{.data.api-key}' 2>/dev/null | base64 -d 2>/dev/null || true)
+  if [[ -n "$key" && -n "$APPS_DOMAIN" ]]; then
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 90 \
+      -H "Authorization: Bearer $key" -H 'Content-Type: application/json' \
+      -d '{"model":"qwen3-235b-a22b","messages":[{"role":"user","content":"ok"}],"max_tokens":5}' \
+      "https://maas.${APPS_DOMAIN}/v1/chat/completions" 2>/dev/null || echo 000)
+    [[ "$code" == "200" ]] && ok "inference through the MaaS gateway: 200" \
+                           || fail "inference through the MaaS gateway: $code"
+  else
+    fail "inference: no key in agentic-user1 to test with"
+  fi
+
+  # Logs. A LokiStack can be Ready, bucket Bound, every pod Running, and
+  # nothing writing to it — that is the shape both GitOps trees shipped for
+  # months. The collector is the half that proves it.
+  local d r
+  d=$(oc get ds -n openshift-logging -l app.kubernetes.io/component=collector -o jsonpath='{.items[0].status.desiredNumberScheduled}' 2>/dev/null || echo 0)
+  r=$(oc get ds -n openshift-logging -l app.kubernetes.io/component=collector -o jsonpath='{.items[0].status.numberReady}' 2>/dev/null || echo 0)
+  if [[ "${d:-0}" -gt 0 && "${d:-0}" == "${r:-0}" ]]; then ok "log collector: ${r}/${d} nodes"
+  else fail "log collector: ${r:-0}/${d:-0} nodes — Loki will be Ready and empty"; fi
+
+  # Limitador is the sole source of authorized_hits_total and
+  # authorized_calls_total, so one unscraped target reads as "nobody used the
+  # demo". Checks OUR monitor, not Kuadrant's: Kuadrant recreates its own and
+  # takes any label we add with it.
+  local lab
+  lab=$(oc get podmonitor openclaw-limitador-usage -n kuadrant-system \
+          -o jsonpath='{.metadata.labels.monitoring\.opendatahub\.io/scrape}' 2>/dev/null || true)
+  [[ "$lab" == "true" ]] && ok "Limitador usage monitor present and labelled" \
+                         || fail "no labelled Limitador monitor — the Usage dashboard will read 0 for everything"
+
+  # Silent at install time, fatal later: the operator OOMKills on a fleet and
+  # nothing goes red, because the data plane does not need it. What stops is
+  # reconciliation of every future policy change.
+  local rs
+  rs=$(oc get pods -n openshift-operators --no-headers 2>/dev/null \
+        | awk '/kuadrant-operator-controller/{print $4}' | head -1)
+  if [[ -z "$rs" ]]; then warn "RHCL operator: not found"
+  elif [[ "${rs:-0}" -gt 3 ]]; then fail "RHCL operator has restarted $rs times — check for OOMKilled"
+  else ok "RHCL operator stable (${rs:-0} restarts)"; fi
+
+  hdr "result"
+  if [[ "$FAILED" == 0 ]]; then
+    ok "the cluster works"
+    echo
+    note "attendee URL:  $("$SCRIPT_DIR/demo-urls.sh" 2>/dev/null | head -1 || echo "run demo-urls.sh")"
+    return 0
+  fi
+  bad "$FAILED check(s) failed — the install is NOT done"
+  note "Argo being green does not contradict this; see the header of this script."
+  return 1
+}
+
+# ── Main ─────────────────────────────────────────────────────────────────────
+discover
+report_discovery
+
+case "$MODE" in
+  check)
+    hdr "check mode"
+    note "nothing was changed. Install would apply $APP_NAME from"
+    note "  ${GITOPS_REPO:-https://github.com/blues-man/fantaco-redhat-summit-2026.git}"
+    note "  ${GITOPS_REVISION:-feat/gitops-openclaw-demo} / $CHART_PATH"
+    exit $(( FAILED > 0 ))
+    ;;
+  verify) verify; exit $? ;;
+  wait)   wait_for_argo || true; verify; exit $? ;;
+esac
+
+[[ -z "$MAAS_KEY" ]] && { echo; bad "refusing to install without MAAS_UPSTREAM_API_KEY"; exit 1; }
+[[ "$FAILED" -gt 0 ]] && { echo; bad "discovery failed — fix the above and re-run"; exit 1; }
+
+install_argocd
+apply_root
+rosa_idp_hint
+
+hdr "what happens now"
+note "Argo installs the platform, then the seats. Expect 30-60 minutes for the"
+note "platform and a few more minutes per 10 seats. Watch it with:"
+note "  oc get applications -n $ARGO_NS -w"
+note "  $0 --wait        # blocks until green, then proves it works"
+echo
+wait_for_argo || true
+verify
