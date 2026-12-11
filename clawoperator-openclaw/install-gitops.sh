@@ -54,6 +54,7 @@ while [[ $# -gt 0 ]]; do
     --check)   MODE=check ;;
     --wait)    MODE=wait ;;
     --verify)  MODE=verify ;;
+    --seat-identities) MODE=identities ;;
     --seats)   SEATS="${2:-}"; shift ;;
     -h|--help) sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown flag: $1" >&2; exit 1 ;;
@@ -257,6 +258,79 @@ EOF
   note "everything else is a consequence of this one object"
 }
 
+# ── Seat identities ──────────────────────────────────────────────────────────
+# THE PASSWORD IS NOT A CHOICE HERE, and that is the whole reason this lives in
+# this script rather than in create-seat-users.sh. The chart derives it --
+# sha256("<guid>-seats-v1") truncated to 12 -- and components.seatKeys logs in
+# AS each seat with that exact value to mint a MaaS key attributable to them.
+# create-seat-users.sh defaults to a random password per seat, which is the
+# better default for its own purposes and silently wrong here: every one of the
+# N mints fails with "could not log in as agentic-user<N>", the Job reports
+# minted=0 failed=N, and every seat sits at CredentialsResolved=False.
+seat_password() {
+  printf '%s-seats-v1' "$GUID" | shasum -a 256 2>/dev/null | cut -c1-12 \
+    || printf '%s-seats-v1' "$GUID" | sha256sum | cut -c1-12
+}
+
+# ON A HOSTED CONTROL PLANE THIS MUST HAPPEN BEFORE THE INSTALL, not after.
+# oauth/cluster cannot be modified from inside the cluster, so the chart's own
+# IdP hook writes the htpasswd data and stops -- correctly. But seat-keys runs
+# at wave 17 and needs the IdP to already exist, and on a 100-seat cluster that
+# is maybe forty minutes after `oc apply`. Create the identities first and the
+# race cannot happen.
+seat_identities() {
+  local pw file
+  pw=$(seat_password)
+  file="$SCRIPT_DIR/.state/$GUID/seats.htpasswd"
+
+  if ! git -C "$SCRIPT_DIR" check-ignore -q "$SCRIPT_DIR/.state" 2>/dev/null; then
+    fail ".state is not gitignored; refusing to write credentials there"
+    return 1
+  fi
+  mkdir -p "$(dirname "$file")"; chmod 700 "$(dirname "$file")"
+
+  # htpasswd, not a hand-rolled hash: OpenShift's provider is particular about
+  # the format and bcrypt is not in the python standard library. Fail loudly
+  # rather than write something the IdP will silently reject.
+  if ! command -v htpasswd >/dev/null; then
+    fail "htpasswd not found (httpd-tools / apache2-utils) — cannot build the file"
+    return 1
+  fi
+
+  : > "$file"; chmod 600 "$file"
+  local i
+  for i in $(seq 1 "$SEATS"); do
+    htpasswd -bB -n "agentic-user${i}" "$pw" 2>/dev/null | grep . >> "$file"
+  done
+  ok "htpasswd written for $SEATS seats: ${file/#$HOME/\~}"
+
+  if [[ "$TOPOLOGY" != "External" ]]; then
+    note "Not a hosted control plane — the chart's own IdP hook will apply this."
+    note "Nothing more to do here."
+    return 0
+  fi
+
+  local cluster; cluster="${ROSA_CLUSTER:-$GUID}"
+  if command -v rosa >/dev/null && rosa whoami >/dev/null 2>&1; then
+    if rosa list idp --cluster="$cluster" 2>/dev/null | grep -q '^seats'; then
+      ok "IdP 'seats' already exists on $cluster"
+    else
+      rosa create idp --cluster="$cluster" --type=htpasswd --name=seats \
+        --from-file="$file" >/dev/null 2>&1 \
+        && ok "IdP 'seats' created on $cluster (takes a few minutes to activate)" \
+        || fail "rosa create idp failed — run it by hand, see below"
+    fi
+  else
+    warn "no usable rosa CLI here. Run this from a machine that has one:"
+    note "  scp ${file/#$HOME/\~} <bastion>:/tmp/seats.htpasswd"
+    note "  rosa create idp --cluster=$cluster --type=htpasswd --name=seats \\"
+    note "    --from-file=/tmp/seats.htpasswd && rm -f /tmp/seats.htpasswd"
+    note ""
+    note "Do it BEFORE the seats reach wave 17, or every key mint fails."
+  fi
+  note "seat password: $(seat_password)   (derived; the chart expects exactly this)"
+}
+
 # ── Hosted control planes ────────────────────────────────────────────────────
 rosa_idp_hint() {
   [[ "$TOPOLOGY" != "External" ]] && return 0
@@ -431,6 +505,7 @@ case "$MODE" in
     exit $(( FAILED > 0 ))
     ;;
   verify) verify; exit $? ;;
+  identities) seat_identities; exit $(( FAILED > 0 )) ;;
   wait)   wait_for_argo || true; verify; exit $? ;;
 esac
 
@@ -438,6 +513,11 @@ esac
 [[ "$FAILED" -gt 0 ]] && { echo; bad "discovery failed — fix the above and re-run"; exit 1; }
 
 install_argocd
+
+# BEFORE the root Application, not after: see seat_identities().
+hdr "seat identities"
+seat_identities || warn "continuing — but seat key minting will fail without an IdP"
+
 apply_root
 rosa_idp_hint
 
