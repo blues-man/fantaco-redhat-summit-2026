@@ -16,7 +16,11 @@ observability:
     # monitoring.opendatahub.io/scrape=true. Absent entries are skipped, so
     # listing one a given cluster does not have is harmless.
     monitors:
-      - "podmonitor:kuadrant-limitador-monitor:kuadrant-system"
+      # kuadrant-limitador-monitor is DELIBERATELY NOT HERE. Kuadrant owns
+      # and recreates it, so a label applied by this hook does not survive --
+      # measured on rosa-4brhx, relabelled by hand at 22:0x and back without
+      # the label at 23:13. templates/limitador-podmonitor.yaml ships our own
+      # instead, which Argo owns and selfHeal restores.
       - "servicemonitor:kuadrant-authorino-monitor:kuadrant-system"
       - "podmonitor:istio-pod-monitor:openshift-ingress"
       - "servicemonitor:limitador-operator-monitor:openshift-operators"

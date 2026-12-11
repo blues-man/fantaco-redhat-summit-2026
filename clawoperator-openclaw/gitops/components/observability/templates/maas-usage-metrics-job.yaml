@@ -195,9 +195,6 @@ spec:
               # of burying it in a line that reads like a no-op.
               if [ -n "$missing" ]; then
                 echo "WARNING: these monitors are unlabelled and will NOT be scraped:$missing" >&2
-                case "$missing" in
-                  *limitador*) echo "  Limitador is among them, so the Usage dashboard will read 0 for everything." >&2 ;;
-                esac
               fi
 
               echo "done. Metrics appear only after real MaaS traffic;"
