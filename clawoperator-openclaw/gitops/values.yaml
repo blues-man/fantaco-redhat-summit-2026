@@ -452,6 +452,11 @@ components:
   # Wave 0.
   observability:
     enabled: true
+    # The bucket-provisioner StorageClass for Loki's ObjectBucketClaim.
+    # Empty follows components.odfMcg: openclaw-mcg-pv when this chart owns
+    # the MCG, openshift-storage.noobaa.io when ODF came from AgnosticV.
+    # Set it only when neither is true.
+    obcStorageClass: ""
     # Verified value from deploy-logs-loki.sh. Not "1x.demo".
     lokiStackSize: "1x.extra-small"
     retentionDays: 3

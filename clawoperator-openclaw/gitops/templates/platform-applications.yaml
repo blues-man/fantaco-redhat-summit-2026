@@ -372,6 +372,17 @@ spec:
           retentionDays: {{ .Values.components.observability.retentionDays }}
           mlflowStandalone: {{ .Values.components.observability.mlflowStandalone }}
           mlflowRhoai: {{ .Values.components.observability.mlflowRhoai }}
+          # WIRED, AND IT WAS NOT. The component defaults this to
+          # openshift-storage.noobaa.io -- the class an AgnosticV/RHDP ODF
+          # install provides -- and nothing here forwarded it, so turning
+          # components.odfMcg on could never work: that chart creates its OWN
+          # class (openclaw-mcg-pv) against its own BucketClass, because the
+          # noobaa DEFAULT bucket class is Rejected on a pv-pool install.
+          # The OBC then sat Pending for ever, the observability sync parked
+          # waiting on it, and the LokiStack was never created -- which reads
+          # as "Loki is missing", not as "the bucket class does not exist".
+          # Measured on rosa-4brhx 2026-12-11.
+          obcStorageClass: {{ .Values.components.observability.obcStorageClass | default (ternary "openclaw-mcg-pv" "openshift-storage.noobaa.io" .Values.components.odfMcg.enabled) | quote }}
         storage:
           className: {{ .Values.storage.className }}
   destination:
