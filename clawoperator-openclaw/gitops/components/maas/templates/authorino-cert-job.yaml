@@ -34,7 +34,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: ["services"]
-    verbs: ["get", "patch"]
+    verbs: ["get", "patch", "create"]
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["get"]
@@ -82,6 +82,39 @@ spec:
             - |
               set -euo pipefail
               SVC=authorino-authorino-authorization
+
+              # CREATE THE SERVICE IF IT IS NOT THERE, rather than waiting for
+              # one that can never arrive.
+              #
+              # THE DEADLOCK. The Authorino CR is created with listener.tls
+              # already required, so the operator refuses to reconcile until
+              # the Secret exists:
+              #   Ready=False TlsSecretNotProvided: listener secret name
+              #   authorino-server-cert not found
+              # service-ca mints that Secret only for an ANNOTATED SERVICE --
+              # and the Service is created by the operator, which is blocked.
+              # Nothing breaks the cycle, so this hook used to spend its full
+              # 20 minutes waiting and then fail.
+              #
+              # Everything downstream dies with it, and none of it points
+              # here: with Authorino down the MaaS gateway answers 503, so key
+              # minting, broker-refresh and the skills hook all fail too.
+              # Measured on cluster-fk7xj, where a fresh order came up with no
+              # per-tenant keys at all and the cause was four layers away.
+              #
+              # Creating a minimal Service is safe because the operator ADOPTS
+              # it: verified on fk7xj, where it took ownerReference Authorino,
+              # added its own control-plane selector and the http/5001 port,
+              # and left the annotation alone. Deliberately created with `oc`
+              # rather than rendered by Helm, so Argo never owns it and does
+              # not fight the operator over those fields.
+              if ! oc get svc "$SVC" -n kuadrant-system >/dev/null 2>&1; then
+                echo "$SVC absent -- creating it so service-ca can mint the cert"
+                # JSON on one line, not a heredoc: an indented YAML heredoc
+                # inside this block scalar breaks the chart's own parse.
+                oc create -f - <<<'{"apiVersion":"v1","kind":"Service","metadata":{"name":"authorino-authorino-authorization","namespace":"kuadrant-system","annotations":{"service.beta.openshift.io/serving-cert-secret-name":"authorino-server-cert"}},"spec":{"selector":{"authorino-resource":"authorino"},"ports":[{"name":"grpc","port":50051,"targetPort":50051,"protocol":"TCP"}]}}' || true
+              fi
+
               for i in $(seq 1 120); do
                 if oc get svc "$SVC" -n kuadrant-system >/dev/null 2>&1; then
                   oc annotate svc "$SVC" -n kuadrant-system \
