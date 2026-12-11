@@ -176,6 +176,9 @@ gitops/
     ├── maas/              gateway, Postgres, Connectivity Link, model chain
     ├── observability/     LokiStack + OBC, both MLflows
     ├── mcp-catalog/       the gen-ai-aa-mcp-servers ConfigMap
+    ├── openshell/         agent-sandbox operator, JWT + KEK, NetworkPolicy
+    ├── openshell-tenant/  one workspace and one sandboxed claw per seat
+    ├── openshell-console/ the central sandbox dashboard
     └── seat/              Claw CR, quota, NetworkPolicies, ServiceMonitor
 ```
 
@@ -203,6 +206,49 @@ with the four non-demo components disabled.
 The ordering is not cosmetic. `extend-cluster.sh` has to run before
 `0-admin-setup.sh` for exactly the reason wave 15 exists: RBAC inside a
 namespace that does not exist yet fails.
+
+## Sandboxed seats (OpenShell)
+
+`seats.sandboxed: true` replaces the claw-operator path: each seat's claw
+runs inside an OpenShell sandbox, under a policy the supervisor enforces
+at layer 7, instead of as an ordinary Deployment the operator owns.
+
+**One knob, three readers**, and they all read it from here:
+
+| reader | what it does |
+|---|---|
+| `components/seat` | skips the Claw CR, the audience Route, the NetworkPolicies and the ServiceMonitor — everything that points at an `instance` Deployment a sandboxed seat never has |
+| `seats-openshell` ApplicationSet | renders this seat's workspace, sandbox, policy, agent config, skills and Console proxy |
+| `seat-runtime` | **stops rendering at all** — every hook in it execs into an operator gateway pod that does not exist here |
+
+So a seat cannot end up with an operator Console *and* a sandboxed one:
+two URLs for one claw, one of them unsandboxed.
+
+**The attendee cannot tell the difference.** The Console Route is
+audience-shaped — `claw-<code>-user<N>` — which is a broker requirement,
+not a cosmetic one: `broker-pg` derives the audience id for the whole room
+from the first route's hostname (`/^claw-([a-z0-9]+)-/`), so any other
+shape gives it a null audience and takes the shared URL down for every
+seat. `openclaw.audienceCode` duplicates the seat chart's derivation and
+the two must stay identical.
+
+**Not a live-safe flip.** Turning it on over a running fleet prunes the
+operator claws and provisions sandboxes from scratch, so every seat's
+conversation history and workspace go with it.
+
+**What it costs.** `server.sandboxNamespace` is one gateway-level value,
+so every seat's sandbox pod lands in `openshell`, not in the seat's own
+namespace — the seat's ResourceQuota and NetworkPolicies do not apply to
+its own claw. What separates seats is the workspace plus the policy the
+supervisor enforces inside the sandbox. `workspaceMode: operator` fixes
+that and is not a live-safe edit either; see `values.yaml`.
+
+**Sizing changes, and it is the dominant term.** A sandbox sets request
+== limit at `1` CPU and `1536Mi`, so 100 seats reserve 100 cores for the
+sandboxes alone against roughly 45 for everything else. Measured use is
+~6m per claw, so `openshell.sandboxCpu` is the cheapest lever if nodes
+are short — but it is a ceiling as well as a reservation, because the two
+are the same number.
 
 ## What stays imperative, and why
 

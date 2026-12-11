@@ -13,10 +13,18 @@ the MaaS chain needs both the MaaS CRDs and Connectivity Link.
   "odfMcg"         "-20"
   "clawOperator"   "-15"
   "maas"           "-10"
+  "openshell"      "-5"
   "observability"  "0"
+  "openshellConsole" "18"
   "mcpCatalog"     "20"
   "broker"         "20"
 }}
+{{/*
+openshell "-5" sits AFTER maas at "-10" on purpose: a sandbox policy names the
+MaaS gateway host, so the gateway has to exist before any sandbox is
+provisioned against it. openshellConsole "18" is late, after the gateway it
+reads from.
+*/}}
 
 {{- if .Values.components.clusterPrereqs.enabled }}
 ---
@@ -364,6 +372,26 @@ spec:
           retentionDays: {{ .Values.components.observability.retentionDays }}
           mlflowStandalone: {{ .Values.components.observability.mlflowStandalone }}
           mlflowRhoai: {{ .Values.components.observability.mlflowRhoai }}
+          # WIRED, AND IT WAS NOT. The component defaults this to
+          # openshift-storage.noobaa.io -- the class an AgnosticV/RHDP ODF
+          # install provides -- and nothing here forwarded it, so turning
+          # components.odfMcg on could never work: that chart creates its OWN
+          # class (openclaw-mcg-pv) against its own BucketClass, because the
+          # noobaa DEFAULT bucket class is Rejected on a pv-pool install.
+          # The OBC then sat Pending for ever, the observability sync parked
+          # waiting on it, and the LokiStack was never created -- which reads
+          # as "Loki is missing", not as "the bucket class does not exist".
+          # Measured on rosa-4brhx 2026-12-11.
+          # NESTED UNDER loki, which is where the component reads it
+          # (templates/loki.yaml). A sibling `observability.obcStorageClass`
+          # renders perfectly and is read by nothing.
+          loki:
+            obcStorageClass: {{ .Values.components.observability.obcStorageClass | default (ternary "openclaw-mcg-pv" "openshift-storage.noobaa.io" .Values.components.odfMcg.enabled) | quote }}
+            uiPlugin: {{ .Values.components.observability.loggingUiPlugin }}
+          logging:
+            enabled: {{ .Values.components.observability.logging }}
+          maasUsageMetrics:
+            enabled: {{ .Values.components.observability.maasUsageMetrics }}
         storage:
           className: {{ .Values.storage.className }}
   destination:
@@ -590,6 +618,7 @@ spec:
           seats:
             count: {{ include "openclaw.seatCount" . }}
             namespacePrefix: {{ .Values.seats.namespacePrefix }}
+            sandboxed: {{ and .Values.components.openshell.enabled .Values.seats.sandboxed }}
   destination:
     server: https://kubernetes.default.svc
     namespace: {{ .Values.components.tracing.namespace }}
@@ -680,7 +709,15 @@ spec:
       selfHeal: true
 {{- end }}
 
-{{- if .Values.components.seatRuntime.enabled }}
+{{/*
+NOT RENDERED FOR A SANDBOXED FLEET, and that is a guard rather than a
+preference. Every hook in this Application execs into the operator claw's
+gateway pod; a sandboxed seat has no such pod, so the hooks would retry
+against nothing and leave field-content-seat-runtime Degraded on a fleet
+that is working. components/openshell-tenant seeds the same skills and
+templates into the sandbox instead.
+*/}}
+{{- if and .Values.components.seatRuntime.enabled (not (and .Values.components.openshell.enabled .Values.seats.sandboxed)) }}
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: Application
@@ -874,4 +911,289 @@ spec:
         duration: 20s
         factor: 2
         maxDuration: 3m
+{{- end }}
+
+{{- if .Values.components.openshell.enabled }}
+---
+# OpenShell platform prerequisites, in TWO Applications like claw-operator,
+# and for a related reason: the gateway chart's own resources reference the
+# Sandbox CRD, and the CRD comes from an operator Subscription. Splitting
+# them means the prerequisites (operator, the CRD wait, the JWT signing key,
+# the SCC binding) complete before the gateway chart is rendered at all.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: {{ .Release.Name }}-openshell-prereqs
+  namespace: {{ .Values.argocd.namespace }}
+  labels:
+    {{- include "openclaw.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "{{ get $wave "openshell" }}"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: {{ .Values.argocd.project }}
+  source:
+    repoURL: {{ include "openclaw.repoURL" . }}
+    targetRevision: {{ include "openclaw.revision" . }}
+    path: {{ include "openclaw.basePath" . }}/components/openshell
+    helm:
+      valuesObject:
+        openshell:
+          namespace: {{ .Values.components.openshell.namespace | default "openshell" }}
+        operator:
+          enabled: true
+          channel: {{ .Values.components.openshell.channel }}
+        # Forwarded, because the component reads toolsPod.enabled while the
+        # platform knob is a plain bool. Without this line the knob renders
+        # identically in both states -- ADR A9, a value pinned in two files
+        # and wired in neither.
+        toolsPod:
+          enabled: {{ .Values.components.openshell.toolsPod }}
+        # The MINTING side of the credential-storage key. The CONSUMING side is
+        # server.credentialStorage.existingSecret in the gateway Application
+        # below, and both read this one knob so they cannot drift.
+        credentialStorage:
+          secretName: {{ .Values.components.openshell.credentialKekSecret | quote }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: {{ .Values.components.openshell.namespace | default "openshell" }}
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      # The NetworkPolicy and the SCC RoleBinding are applied before the
+      # Sandbox CRD exists on a first install.
+      - SkipDryRunOnMissingResource=true
+    retry:
+      limit: 3
+      backoff:
+        duration: 20s
+        factor: 2
+---
+# The gateway itself: upstream's chart, from git by tag.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: {{ .Release.Name }}-openshell
+  namespace: {{ .Values.argocd.namespace }}
+  labels:
+    {{- include "openclaw.labels" . | nindent 4 }}
+  annotations:
+    # After the prerequisites.
+    argocd.argoproj.io/sync-wave: "{{ add (get $wave "openshell" | int) 1 }}"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: {{ .Values.argocd.project }}
+  source:
+    repoURL: {{ .Values.components.openshell.gatewayRepoUrl }}
+    targetRevision: {{ .Values.components.openshell.gatewayRevision }}
+    path: {{ .Values.components.openshell.gatewayPath }}
+    helm:
+      releaseName: openshell
+      # A RAW VALUES STRING, NOT valuesObject, for the SAME reason the mlflow
+      # Application above uses one -- and this chart needs it even more.
+      #
+      # ARGO'S valuesObject ROUND-TRIPS THROUGH JSON AND DROPS NULLS. This
+      # chart defaults to podSecurityContext.fsGroup 1000 and
+      # securityContext.runAsUser 1000 (read at v0.1.9), both of which
+      # restricted-v2 rejects outright:
+      #   .containers[0].runAsUser: Invalid value: 1000: must be in the
+      #   ranges: [1000840000, 1000849999]
+      # Nulling them in valuesObject renders a manifest with the nulls
+      # stripped, the chart defaults come back, and the gateway StatefulSet
+      # sits at ProgressDeadlineExceeded behind a GREEN Application. In a
+      # values file, Helm's coalesce deletes a key whose value is null, and a
+      # raw string is passed through as -f.
+      #
+      # Nulling runAsUser alone keeps the rest of the chart's securityContext
+      # -- runAsNonRoot, dropped capabilities, seccompProfile -- because
+      # coalesce merges the maps rather than replacing them.
+      values: |
+        # THE CHART IN GIT HAS appVersion "0.0.0", so every OpenShell image
+        # tag defaults to 0.0.0 and NONE of them exist. Upstream stamps the
+        # real appVersion when it packages the chart for release; the git tree
+        # at a release tag still carries the placeholder. Measured on
+        # cluster-dm7hf 2026-12-02: the gateway pod went straight to
+        # ErrImagePull with
+        #   reading manifest 0.0.0 in ghcr.io/nvidia/openshell/gateway:
+        #   manifest unknown
+        #
+        # global.image.tag covers all THREE images at once -- gateway,
+        # sandboxRuntime and supervisor -- and the last two matter even more
+        # than the first: they are pulled when a SANDBOX is created, so
+        # leaving them at 0.0.0 gives a healthy gateway whose every sandbox
+        # fails to start.
+        #
+        # Derived from gatewayRevision by dropping the leading "v" so the
+        # chart and the images cannot drift apart.
+        global:
+          image:
+            tag: {{ .Values.components.openshell.gatewayRevision | trimPrefix "v" | quote }}
+        # Upstream's agent-sandbox-preflight.yaml gates on
+        # `.Capabilities.APIVersions.Has` with a hard `fail`. Argo renders
+        # Helm CLIENT-SIDE, where Capabilities cannot see a cluster CRD, so
+        # with this ON the Application never renders at all. Not optional.
+        agentSandbox:
+          preflight:
+            enabled: false
+        # Wants root and a hostPath, which restricted-v2 refuses. TLS is off
+        # anyway -- see server.disableTls.
+        pkiInitJob:
+          enabled: false
+        certManager:
+          enabled: false
+        podSecurityContext:
+          fsGroup: null
+        securityContext:
+          runAsUser: null
+        server:
+          # Plaintext gRPC inside the cluster. The gateway has NO Route, is
+          # fenced by a NetworkPolicy, and never leaves the cluster.
+          disableTls: true
+          # THE FALLBACK NAMESPACE, and with workspaceMode "shared" it is the
+          # only one -- which is why every tenant's sandboxes land here. See
+          # cluster/values.yaml and ADR A10.
+          sandboxNamespace: {{ .Values.components.openshell.namespace | default "openshell" }}
+          drivers:
+            kubernetes:
+              # WHERE A TENANT'S SANDBOXES ACTUALLY RUN. "shared" puts all of
+              # them in sandboxNamespace above; "operator" maps each workspace
+              # onto a namespace that ALREADY exists and is on the allowlist
+              # below, which for this demo is the tenant's own namespace, so
+              # the seat's ResourceQuota and NetworkPolicies cover its claw
+              # again. "managed" is the third option and this repo does not use
+              # it: it would mint `openshell-<gateway>-<workspace>`, a THIRD
+              # namespace per seat that no seat chart owns.
+              #
+              # THE CHART MOVES THE RBAC FOR US, so do not hand-write any.
+              # templates/role.yaml is gated `eq workspaceMode "shared"` and
+              # templates/clusterrole.yaml adds the sandbox rules under
+              # `ne workspaceMode "shared"` -- read at v0.1.9. Switching the
+              # mode therefore deletes the namespaced Role and widens the
+              # ClusterRole in one sync.
+              #
+              # WHAT IT DOES NOT MOVE is the per-namespace prerequisites, which
+              # in "shared" mode this chart creates in sandboxNamespace via
+              # workspaceResources. Operator mode needs them in EVERY allowed
+              # namespace instead, which is what
+              # components/openshell-tenant/templates/workspace-prereqs.yaml
+              # renders per tenant.
+              workspaceMode: {{ .Values.components.openshell.workspaceMode | default "shared" | quote }}
+              {{- if eq (.Values.components.openshell.workspaceMode | default "shared") "operator" }}
+              # A LABEL SELECTOR, NOT A LIST, so no tenant has to be enumerated
+              # here and a new seat is allowed the moment its namespace exists.
+              # At least one of this and operatorNamespaceFile must be set when
+              # the mode is "operator", or the driver has no allowlist at all.
+              operatorNamespaceLabel: {{ .Values.components.openshell.operatorNamespaceLabel | quote }}
+              {{- end }}
+          auth:
+            # UNAUTHENTICATED, DELIBERATELY, and it is the one decision here
+            # that looks wrong on paper.
+            #
+            # `openshell gateway login` is a BROWSER DEVICE FLOW. No Argo hook
+            # can complete it, so an OIDC-enforcing gateway cannot be
+            # provisioned by GitOps at all -- the tenant hook would have
+            # nothing to authenticate with. The reference demo made the same
+            # choice for the same reason. What stands in for authentication is
+            # the NetworkPolicy in components/openshell plus the absence of a
+            # Route: nothing outside the cluster can reach it.
+            allowUnauthenticatedUsers: true
+          sandboxJwt:
+            # Minted by the create-if-absent hook in components/openshell.
+            # Upstream's certgen.yaml is gated on pkiInitJob or certManager,
+            # both off above -- so without that hook NOTHING creates this
+            # Secret and the gateway pod never starts.
+            signingSecretName: openshell-jwt-keys
+{{- with .Values.components.openshell.credentialKekSecret }}
+          credentialStorage:
+            # THE CHART CANNOT KEEP THIS KEY STABLE UNDER ARGO, AND SILENTLY
+            # DOES NOT. Its own template mints `randBytes 32` and reuses an
+            # existing value only via `lookup`, which is empty when Helm runs
+            # client-side -- so every sync writes a NEW key-encryption key, the
+            # gateway rolls Healthy, and the credential store it already wrote
+            # becomes undecryptable. The symptom arrives later and elsewhere:
+            # every `sandbox start` failing with "default credential storage
+            # object was encrypted with a different key-encryption key", in the
+            # CLI and in the Console, behind a green Application. Measured on
+            # cluster-dm7hf 2026-12-03 -- four sandboxes Ready for 5 hours,
+            # unstartable after a no-op sync.
+            #
+            # Setting existingSecret suppresses that template and points the
+            # StatefulSet at the Secret the create-if-absent hook in
+            # components/openshell mints once. _helpers.tpl:318 calls this the
+            # path "for GitOps / helm-template workflows" -- upstream knows.
+            existingSecret: {{ . | quote }}
+{{- end }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: {{ .Values.components.openshell.namespace | default "openshell" }}
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - SkipDryRunOnMissingResource=true
+    retry:
+      limit: 3
+      backoff:
+        duration: 20s
+        factor: 2
+{{- end }}
+
+{{- if and .Values.components.openshell.enabled .Values.components.openshellConsole.enabled }}
+---
+# The central dashboard.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: {{ .Release.Name }}-openshell-console
+  namespace: {{ .Values.argocd.namespace }}
+  labels:
+    {{- include "openclaw.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "{{ get $wave "openshellConsole" }}"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: {{ .Values.argocd.project }}
+  source:
+    repoURL: {{ include "openclaw.repoURL" . }}
+    targetRevision: {{ include "openclaw.revision" . }}
+    path: {{ include "openclaw.basePath" . }}/components/openshell-console
+    helm:
+      valuesObject:
+        openshell:
+          namespace: {{ .Values.components.openshell.namespace | default "openshell" }}
+        console:
+          image: {{ .Values.components.openshellConsole.image }}
+        route:
+          # GUARDED, the same way openclaw.maasGatewayHost guards it.
+          # deployer.domain is empty in values.yaml until RHDP fills it in from
+          # openshift_cluster_ingress_domain, and the console chart treats any
+          # NON-EMPTY host as authoritative. Interpolating an empty domain
+          # yields "openshell-console." -- not a valid hostname, but not empty
+          # either, so the chart's `with` emits it and the Route never serves.
+          # Empty hands the host to the router, which route.yaml documents as
+          # the safe default here (oauth-proxy learns its callback from the
+          # ServiceAccount annotation, not from a URL).
+          host: {{ with .Values.deployer.domain }}{{ printf "openshell-console.%s" . | quote }}{{ else }}""{{ end }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: {{ .Values.components.openshell.namespace | default "openshell" }}
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+    retry:
+      limit: 3
+      backoff:
+        duration: 20s
+        factor: 2
 {{- end }}
