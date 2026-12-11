@@ -373,6 +373,16 @@ print(sum(1 for i in items
   [[ "$lab" == "true" ]] && ok "Limitador usage monitor present and labelled" \
                          || fail "no labelled Limitador monitor — the Usage dashboard will read 0 for everything"
 
+  # The broker is deployed by one component and FILLED by another, and a
+  # healthy empty broker is indistinguishable from a working one until an
+  # attendee scans the QR code. Counted from the durable ConfigMap rather
+  # than the pool API, which needs the presenter key.
+  local rows
+  rows=$(oc get cm broker-routes -n session-broker \
+           -o jsonpath='{.data.routes\.csv}' 2>/dev/null | grep -c . || true)
+  [[ "${rows:-0}" == "$want" ]] && ok "broker pool: $rows/$want seats registered" \
+                                || fail "broker pool: ${rows:-0}/$want — attendees will get nothing"
+
   # Silent at install time, fatal later: the operator OOMKills on a fleet and
   # nothing goes red, because the data plane does not need it. What stops is
   # reconciliation of every future policy change.
