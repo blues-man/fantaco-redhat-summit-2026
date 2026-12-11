@@ -200,6 +200,22 @@ spec:
               readOnly: true
             - name: rendered
               mountPath: /etc/nginx-rendered
+          # NOT OPTIONAL WHERE THE NAMESPACE HAS A ResourceQuota, which is the
+          # all-in-one fleet (components/seat sets one per seat; the tenant
+          # chart leaves it to the order). A quota with limits.cpu in it
+          # rejects any pod whose containers do not all declare one, INIT
+          # CONTAINERS INCLUDED, so the whole Deployment fails at admission:
+          #   pods "openshell-console-proxy-..." is forbidden: failed quota:
+          #   must specify limits.cpu for: render-conf
+          # The Deployment then never becomes available, which stops the sync
+          # wave, which stops the PostSync hook that mints the very token this
+          # container is rendering. Measured on rosa-4brhx 2026-12-11.
+          #
+          # One sed over a 4KB file: the request is a formality, the limit is
+          # the thing the quota wants to see.
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 100m, memory: 64Mi}
       {{- end }}
       containers:
         - name: nginx
