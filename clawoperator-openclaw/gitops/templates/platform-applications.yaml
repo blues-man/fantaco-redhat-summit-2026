@@ -382,7 +382,11 @@ spec:
           # waiting on it, and the LokiStack was never created -- which reads
           # as "Loki is missing", not as "the bucket class does not exist".
           # Measured on rosa-4brhx 2026-12-11.
-          obcStorageClass: {{ .Values.components.observability.obcStorageClass | default (ternary "openclaw-mcg-pv" "openshift-storage.noobaa.io" .Values.components.odfMcg.enabled) | quote }}
+          # NESTED UNDER loki, which is where the component reads it
+          # (templates/loki.yaml). A sibling `observability.obcStorageClass`
+          # renders perfectly and is read by nothing.
+          loki:
+            obcStorageClass: {{ .Values.components.observability.obcStorageClass | default (ternary "openclaw-mcg-pv" "openshift-storage.noobaa.io" .Values.components.odfMcg.enabled) | quote }}
         storage:
           className: {{ .Values.storage.className }}
   destination:
