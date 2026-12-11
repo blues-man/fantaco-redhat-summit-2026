@@ -146,17 +146,59 @@ spec:
                 sleep 10
               done
 
-              # Absent monitors are not an error: which ones exist depends on
-              # what is installed, and the set differs between clusters.
+              # LABEL, THEN READ IT BACK, THEN RETRY. Three separate reasons,
+              # and the first one cost a cluster its Usage dashboard.
+              #
+              # 1. THE LABEL CAN BE LOST TO A RACE. Kuadrant creates
+              #    kuadrant-limitador-monitor when observability is enabled
+              #    above and reconciles it immediately afterwards, so a label
+              #    applied in that window can vanish with the object. On
+              #    rosa-4brhx the poll reported "6 of 6 present" and the very
+              #    next line said the limitador monitor was not present.
+              # 2. LIMITADOR IS THE ONE THAT MATTERS. authorized_hits_total
+              #    and authorized_calls_total -- every number on the Usage
+              #    dashboard -- come from Limitador alone. Lose that one label
+              #    and the dashboard reads 0 tokens, 0 requests, 0 active
+              #    users while inference is demonstrably working.
+              # 3. THE OLD MESSAGE LIED. It printed "not present" for ANY
+              #    failure, so an RBAC error, a webhook rejection and a
+              #    genuine absence were indistinguishable -- and the job
+              #    exited 0 regardless.
+              #
+              # Reading the write back is the only check that distinguishes
+              # "applied" from "accepted and gone".
+              missing=""
               for m in $MONITORS; do
                 kind=${m%%:*}; rest=${m#*:}; name=${rest%%:*}; ns=${rest##*:}
-                if oc label "$kind" "$name" -n "$ns" \
-                     monitoring.opendatahub.io/scrape=true --overwrite >/dev/null 2>&1; then
+                ok=0; err=""
+                for a in $(seq 1 6); do
+                  if ! oc get "$kind" "$name" -n "$ns" >/dev/null 2>&1; then
+                    err="absent"; sleep 10; continue
+                  fi
+                  err=$(oc label "$kind" "$name" -n "$ns" \
+                          monitoring.opendatahub.io/scrape=true --overwrite 2>&1) || true
+                  v=$(oc get "$kind" "$name" -n "$ns" \
+                        -o jsonpath='{.metadata.labels.monitoring\.opendatahub\.io/scrape}' 2>/dev/null || true)
+                  if [ "$v" = "true" ]; then ok=1; break; fi
+                  sleep 10
+                done
+                if [ "$ok" = 1 ]; then
                   echo "labelled $ns/$name ($kind)"
                 else
-                  echo "skipped $ns/$name ($kind) -- not present"
+                  echo "NOT LABELLED $ns/$name ($kind): ${err:-unknown}" >&2
+                  missing="$missing $ns/$name"
                 fi
               done
+
+              # Still not an error overall -- which monitors exist depends on
+              # what is installed -- but say so loudly and name them, instead
+              # of burying it in a line that reads like a no-op.
+              if [ -n "$missing" ]; then
+                echo "WARNING: these monitors are unlabelled and will NOT be scraped:$missing" >&2
+                case "$missing" in
+                  *limitador*) echo "  Limitador is among them, so the Usage dashboard will read 0 for everything." >&2 ;;
+                esac
+              fi
 
               echo "done. Metrics appear only after real MaaS traffic;"
               echo "query authorized_hits_total to confirm."
