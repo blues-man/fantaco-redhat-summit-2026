@@ -476,8 +476,24 @@ components:
     # plus MaaS telemetry plus the scrape labels. A healthy monitoring stack
     # proves nothing on its own.
     maasUsageMetrics: true
-    # Verified value from deploy-logs-loki.sh. Not "1x.demo".
-    lokiStackSize: "1x.extra-small"
+    # 1x.demo, AND THE SIZE ABOVE IT COSTS 13 CORES.
+    #
+    # Carried over from deploy-logs-loki.sh rather than chosen. Measured on
+    # cluster-gx496 (10 tenants, 5 nodes, 61.5 allocatable cores),
+    # 1x.extra-small runs 3 ingesters, 2 queriers, 2 distributors, 2
+    # query-frontends, 2 gateways, 2 index-gateways and a compactor: 13.1
+    # cores of requests, which made openshift-logging the single biggest
+    # consumer on the cluster -- larger than all ten sandboxes together.
+    #
+    # The cost is not "slower logs", it is SEATS THAT CANNOT SCHEDULE. Each
+    # sandbox reserves a whole core (request == limit), the cluster sat at
+    # 96% CPU requested, and four of ten never started:
+    #   0/5 nodes are available: 5 Insufficient cpu
+    # 1x.demo took openshift-logging from 15.6 cores to 2.6 and all ten
+    # came up.
+    #
+    # A FIXED cost, so it never amortises: 13 cores at 10 seats or at 100.
+    lokiStackSize: "1x.demo"
     retentionDays: 3
     # Standalone MLflow is the OTLP trace backend for the whole demo.
     mlflowStandalone: true
