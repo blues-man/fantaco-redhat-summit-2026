@@ -18,6 +18,7 @@ the MaaS chain needs both the MaaS CRDs and Connectivity Link.
   "openshellConsole" "18"
   "mcpCatalog"     "20"
   "broker"         "20"
+  "brokerRefresh"  "21"
 }}
 {{/*
 openshell "-5" sits AFTER maas at "-10" on purpose: a sandbox policy names the
@@ -1201,6 +1202,57 @@ spec:
       selfHeal: true
     syncOptions:
       - CreateNamespace=true
+    retry:
+      limit: 3
+      backoff:
+        duration: 20s
+        factor: 2
+{{- end }}
+
+{{- if and .Values.components.broker.enabled .Values.components.brokerRefresh.enabled }}
+---
+{{/*
+Fill the broker's pool. LAST, after the seats and their sandboxes exist.
+
+This was the final imperative step in the install -- update-broker-ocp.sh,
+run by hand -- and a cluster that came up perfectly had an empty dashboard
+until someone remembered to run it. See components/broker-refresh for why
+one hook does the whole fleet rather than one per seat.
+*/}}
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: {{ .Release.Name }}-broker-refresh
+  namespace: {{ .Values.argocd.namespace }}
+  labels:
+    {{- include "openclaw.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "{{ get $wave "brokerRefresh" }}"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: {{ .Values.argocd.project }}
+  source:
+    repoURL: {{ include "openclaw.repoURL" . }}
+    targetRevision: {{ include "openclaw.revision" . }}
+    path: {{ include "openclaw.basePath" . }}/components/broker-refresh
+    helm:
+      valuesObject:
+        broker:
+          namespace: {{ .Values.components.brokerBuild.namespace | quote }}
+          waitPolls: {{ .Values.components.brokerRefresh.waitPolls }}
+        seats:
+          # So the hook can tell "still settling" from "this is all there is".
+          count: {{ include "openclaw.seatCount" . }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: {{ .Values.components.brokerBuild.namespace }}
+  syncPolicy:
+    automated:
+      # prune: false -- the pool is runtime state living inside the broker
+      # pod, not something this Application owns.
+      prune: false
+      selfHeal: true
     retry:
       limit: 3
       backoff:

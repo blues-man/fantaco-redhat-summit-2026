@@ -514,6 +514,19 @@ components:
     # broker.yaml mounts BROKER_STATUS_KEY with Optional: false.
     createStatusKey: true
 
+  # Fill the broker's pool with this cluster's seats. Wave 21, after
+  # everything -- the routes have to exist before they can be registered.
+  #
+  # This closes the last imperative step: update-broker-ocp.sh. Without it
+  # the broker is deployed, healthy, and hands out nothing, which looks
+  # exactly like a broken demo five minutes before it starts.
+  brokerRefresh:
+    enabled: true
+    # 60 x 10s to wait for every seat to publish its token. This hook is the
+    # ONLY run per sync, so a seat still tokenless when it fires stays out of
+    # the pool -- unlike the tenant model, where the next order repairs it.
+    waitPolls: 60
+
   # Session broker. Wave 20, AFTER brokerBuild -- the image does not
   # exist until that Pipeline has run. See components/broker/README.md.
   broker:
