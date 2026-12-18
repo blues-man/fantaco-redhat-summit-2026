@@ -59,11 +59,9 @@ rules:
   - apiGroups: ["apps"]
     resources: ["deployments"]
     verbs: ["get", "list", "patch"]
-  # The RHOAI observability collector is an OpenTelemetryCollector CR, not a
-  # Deployment -- see the second half of the Job below.
-  - apiGroups: ["opentelemetry.io"]
-    resources: ["opentelemetrycollectors"]
-    verbs: ["get", "list", "patch"]
+  # NOTE: the collector CR is in ANOTHER namespace and is covered by the
+  # second Role/RoleBinding pair below -- a Role only grants inside its own
+  # namespace, so listing opentelemetrycollectors here grants nothing.
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -82,6 +80,56 @@ subjects:
   - kind: ServiceAccount
     name: aigateway-resources
     namespace: {{ .Values.rhoai.aiGatewayResources.namespace }}
+{{- if .Values.rhoai.collectorResources.enabled }}
+---
+{{/*
+A SECOND ROLE, IN THE COLLECTOR'S OWN NAMESPACE, and it is not optional.
+A Role grants only inside the namespace it lives in. The first pair above
+covers redhat-ods-applications, where the ai-gateway Deployment is; the
+OpenTelemetryCollector is in redhat-ods-monitoring, so a rule for it in
+that first Role grants exactly nothing.
+
+Measured on cluster-d6shc: `oc auth can-i get opentelemetrycollectors -n
+redhat-ods-monitoring` returned no, the hook's wait loop never saw the CR,
+and the Job sat Running for its full ten-minute timeout and exited 0 --
+having printed only the gateway's "nothing to do". The Application reports
+Progressing the whole time, then Succeeded. Nothing says "forbidden".
+
+The subject is the ServiceAccount from the OTHER namespace, which a
+RoleBinding is allowed to reference.
+*/}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aigateway-resources-collector
+  namespace: {{ .Values.rhoai.collectorResources.namespace }}
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "0"
+rules:
+  - apiGroups: ["opentelemetry.io"]
+    resources: ["opentelemetrycollectors"]
+    verbs: ["get", "list", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aigateway-resources-collector
+  namespace: {{ .Values.rhoai.collectorResources.namespace }}
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "0"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: aigateway-resources-collector
+subjects:
+  - kind: ServiceAccount
+    name: aigateway-resources
+    namespace: {{ .Values.rhoai.aiGatewayResources.namespace }}
+{{- end }}
 ---
 apiVersion: batch/v1
 kind: Job
