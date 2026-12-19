@@ -529,7 +529,13 @@ components:
     # Verified on cluster-d6shc: with this on, UsageLogsLokiStackAvailable
     # and UsageLogsCollectorAvailable both go True and the gateway Service
     # and CA bundle the datasource needs appear.
-    usageLogs: false
+    # ON. The Usage tab is demo surface and an error on every panel is not
+    # acceptable out of the box. Cost: a second LokiStack at 1x.demo, 13
+    # pods, measured on cluster-d6shc. Do NOT let the size default to
+    # 1x.extra-small -- that is production-sized and cost 13 CORES on
+    # gx496. Set false on a memory-tight cluster; you lose only the
+    # log-derived panels, the Prometheus ones keep working.
+    usageLogs: true
     retentionDays: 3
     # Standalone MLflow is the OTLP trace backend for the whole demo.
     mlflowStandalone: true
