@@ -28,6 +28,36 @@ observability:
       - "servicemonitor:authorino-operator-monitor:openshift-operators"
       - "servicemonitor:limitador-metrics:redhat-ods-monitoring"
 
+  # ------------------------------------------------------------------
+  # MaaS usage logs (RHOAI 3.6)
+  # ------------------------------------------------------------------
+  # OFF BY DEFAULT. Turning this on makes the RHOAI operator stand up a
+  # SECOND LokiStack (data-science-usage-logs) in the monitoring
+  # namespace, which costs real memory and storage.
+  #
+  # WHAT IT FIXES. On 3.5 the Usage dashboard read Prometheus only --
+  # authorized_hits_total and friends from Limitador -- and needed no
+  # Loki. 3.6 added log-derived panels bound to a Loki datasource named
+  # usage-logs-all, so every Usage panel on a 3.6 cluster reads
+  #   No datasource found for kind 'LokiDatasource' and name 'usage-logs-all'
+  # until a usage-log store exists. The dashboards ship regardless.
+  #
+  # This chart supplies only the bucket and the Secret. The LokiStack is
+  # created by the operator once spec.monitoring.usageLogs is set on the
+  # DSCI -- see components/rhoai/templates/dsci-monitoring-job.yaml.
+  # Both are driven from the single cluster flag
+  # components.observability.usageLogs.
+  usageLogs:
+    enabled: false
+    namespace: "redhat-ods-monitoring"
+    obcName: "usage-logs-bucket"
+    obcStorageClass: "openshift-storage.noobaa.io"
+    # The name the DSCI patch hands to the operator as
+    # usageLogs.storage.secretName. The two must agree.
+    secretName: "usage-logs-s3"
+    size: "20Gi"
+    retention: "7d"
+
   loki:
     enabled: true
     namespace: "openshift-logging"

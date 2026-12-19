@@ -1,0 +1,23 @@
+{{- if .Values.observability.usageLogs.enabled }}
+{{- $ns := .Values.observability.usageLogs.namespace }}
+{{/*
+The bucket the 3.6 usage-log LokiStack stores into.
+
+Separate from the cluster-logging bucket on purpose: different namespace,
+different tenant, different retention, and the RHOAI operator -- not this
+chart -- owns the LokiStack that consumes it. All this chart provides is
+the bucket and the Secret; see usage-logs-s3-job.yaml.
+*/}}
+---
+apiVersion: objectbucket.io/v1alpha1
+kind: ObjectBucketClaim
+metadata:
+  name: {{ .Values.observability.usageLogs.obcName }}
+  namespace: {{ $ns }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "5"
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  generateBucketName: {{ .Values.observability.usageLogs.obcName }}
+  storageClassName: {{ .Values.observability.usageLogs.obcStorageClass }}
+{{- end }}

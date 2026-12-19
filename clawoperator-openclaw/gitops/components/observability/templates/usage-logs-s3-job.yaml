@@ -1,0 +1,137 @@
+{{- if .Values.observability.usageLogs.enabled }}
+{{- $ns := .Values.observability.usageLogs.namespace }}
+{{/*
+THE S3 CREDENTIALS THE 3.6 USAGE-LOG LOKISTACK NEEDS.
+
+Same shape and the same reason as loki-s3-secret-job.yaml next door -- an
+ObjectBucketClaim's credentials do not exist until it binds, so a template
+cannot produce them -- but for a DIFFERENT LokiStack in a DIFFERENT
+namespace.
+
+WHY THIS EXISTS AT ALL. On 3.5 the MaaS Usage dashboard was fed from
+PROMETHEUS (authorized_hits_total, authorized_calls_total,
+limited_calls_total, scraped from Limitador) and needed no Loki. 3.6 added
+log-derived panels that query a Loki datasource named usage-logs-all, so a
+cluster that was fine on 3.5 shows
+
+  No datasource found for kind 'LokiDatasource' and name 'usage-logs-all'
+
+on every Usage panel until a usage-log store exists. The operator creates
+that LokiStack itself, but only once spec.monitoring.usageLogs is set on
+the DSCI -- until then it reports UsageLogsLokiStackAvailable=False with
+reason LokiNotRequired, which reads like a decision rather than a gap.
+
+So two things are needed and they live apart: this Secret, and the DSCI
+patch in components/rhoai/templates/dsci-monitoring-job.yaml. One flag,
+components.observability.usageLogs, turns on both.
+*/}}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: usage-logs-s3-secret
+  namespace: {{ $ns }}
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: usage-logs-s3-secret
+  namespace: {{ $ns }}
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+rules:
+  - apiGroups: [""]
+    resources: ["secrets", "configmaps"]
+    verbs: ["get", "create", "patch", "update"]
+  - apiGroups: ["objectbucket.io"]
+    resources: ["objectbucketclaims"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: usage-logs-s3-secret
+  namespace: {{ $ns }}
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: usage-logs-s3-secret
+subjects:
+  - kind: ServiceAccount
+    name: usage-logs-s3-secret
+    namespace: {{ $ns }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: usage-logs-s3-secret
+  namespace: {{ $ns }}
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: 4
+  template:
+    spec:
+      serviceAccountName: usage-logs-s3-secret
+      restartPolicy: OnFailure
+      containers:
+        - name: build-secret
+          image: image-registry.openshift-image-registry.svc:5000/openshift/cli:latest
+          env:
+            - name: OBC
+              value: {{ .Values.observability.usageLogs.obcName | quote }}
+            - name: NS
+              value: {{ $ns | quote }}
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -euo pipefail
+
+              # Bound is the only honest check. A NooBaa CR reporting
+              # Ready says nothing about whether a bucket can be claimed.
+              for i in $(seq 1 120); do
+                PHASE=$(oc get obc "$OBC" -n "$NS" -o jsonpath='{.status.phase}' 2>/dev/null || true)
+                # if/then, NOT `cond && break`: under set -euo pipefail an
+                # AND-list whose test fails returns 1 and kills the job on
+                # its first poll. This is the same trap that was fixed in
+                # deploy-rhoai-observability.sh (434190b) and then written
+                # four more times here. Three of these survived only
+                # because what they waited for happened to exist already.
+                if [[ "$PHASE" == "Bound" ]]; then break; fi
+                echo "waiting for OBC $OBC to bind (phase=${PHASE:-none}, $i/120)"
+                sleep 10
+              done
+              [[ "${PHASE:-}" == "Bound" ]] || { echo "ERROR: OBC never bound" >&2; exit 1; }
+
+              AKI=$(oc get secret "$OBC" -n "$NS" -o jsonpath='{.data.AWS_ACCESS_KEY_ID}' | base64 -d)
+              SAK=$(oc get secret "$OBC" -n "$NS" -o jsonpath='{.data.AWS_SECRET_ACCESS_KEY}' | base64 -d)
+              BUCKET=$(oc get cm "$OBC" -n "$NS" -o jsonpath='{.data.BUCKET_NAME}')
+              HOST=$(oc get cm "$OBC" -n "$NS" -o jsonpath='{.data.BUCKET_HOST}')
+              PORT=$(oc get cm "$OBC" -n "$NS" -o jsonpath='{.data.BUCKET_PORT}')
+
+              oc create secret generic {{ .Values.observability.usageLogs.secretName }} -n "$NS" \
+                --from-literal=access_key_id="$AKI" \
+                --from-literal=access_key_secret="$SAK" \
+                --from-literal=bucketnames="$BUCKET" \
+                --from-literal=endpoint="https://${HOST}:${PORT}" \
+                --from-literal=region="" \
+                --dry-run=client -o yaml | oc apply -f -
+
+              echo "{{ .Values.observability.usageLogs.secretName }} written for bucket $BUCKET"
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+{{- end }}
