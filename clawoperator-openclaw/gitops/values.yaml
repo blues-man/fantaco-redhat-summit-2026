@@ -518,6 +518,18 @@ components:
     #
     # A FIXED cost, so it never amortises: 13 cores at 10 seats or at 100.
     lokiStackSize: "1x.demo"
+    # MaaS usage logs (RHOAI 3.6). OFF BY DEFAULT -- it stands up a SECOND
+    # LokiStack in the monitoring namespace with its own cost.
+    #
+    # Turn on to fix the dashboard Usage tab, which on 3.6 shows
+    #   No datasource found for kind 'LokiDatasource' and name 'usage-logs-all'
+    # on every panel. On 3.5 that tab was Prometheus-only and needed none of
+    # this; 3.6 added log-derived panels and ships them regardless.
+    #
+    # Verified on cluster-d6shc: with this on, UsageLogsLokiStackAvailable
+    # and UsageLogsCollectorAvailable both go True and the gateway Service
+    # and CA bundle the datasource needs appear.
+    usageLogs: false
     retentionDays: 3
     # Standalone MLflow is the OTLP trace backend for the whole demo.
     mlflowStandalone: true

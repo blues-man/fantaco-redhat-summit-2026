@@ -106,6 +106,14 @@ spec:
               value: {{ .Values.rhoai.observability.metricsRetention | quote }}
             - name: TRACES_RETENTION
               value: {{ .Values.rhoai.observability.tracesRetention | quote }}
+            - name: USAGE_LOGS
+              value: {{ .Values.rhoai.observability.usageLogs.enabled | quote }}
+            - name: USAGE_LOGS_SECRET
+              value: {{ .Values.rhoai.observability.usageLogs.secretName | quote }}
+            - name: USAGE_LOGS_SIZE
+              value: {{ .Values.rhoai.observability.usageLogs.size | quote }}
+            - name: USAGE_LOGS_SC
+              value: {{ .Values.rhoai.observability.usageLogs.storageClassName | quote }}
             - name: SAMPLE_RATIO
               value: {{ .Values.rhoai.observability.traceSampleRatio | quote }}
             - name: OPERATOR_NS
@@ -173,13 +181,30 @@ spec:
               if [ -z "${DSCI:-}" ]; then
                 echo "ERROR: no DSCInitialization found" >&2; exit 1
               fi
+                            # USAGE LOGS ARE OPT-IN AND ADDITIVE. Setting
+              # spec.monitoring.usageLogs is the ONLY thing that makes the
+              # operator create the usage-log LokiStack; until then the
+              # Monitoring CR reports UsageLogsLokiStackAvailable=False
+              # LokiNotRequired and every dashboard Usage panel shows
+              # "No datasource found for kind 'LokiDatasource'". On 3.5 that
+              # tab was Prometheus-only and needed none of this.
+              #
+              # size is a LOKISTACK T-SHIRT SIZE, not a quantity: the API
+              # rewrites anything else to 1x.extra-small without erroring,
+              # and that size cost 13 cores on gx496.
+              USAGE_FRAGMENT=""
+              if [ "${USAGE_LOGS:-false}" = "true" ]; then
+                USAGE_FRAGMENT=",\"usageLogs\":{\"size\":\"${USAGE_LOGS_SIZE}\",\"storage\":{\"type\":\"s3\",\"secretName\":\"${USAGE_LOGS_SECRET}\",\"credentialMode\":\"static\",\"storageClassName\":\"${USAGE_LOGS_SC}\"}}"
+                echo "usage logs ON -> secret ${USAGE_LOGS_SECRET}, size ${USAGE_LOGS_SIZE}"
+              fi
+
               oc patch dscinitialization "$DSCI" --type=merge -p "{
                 \"spec\":{\"monitoring\":{
                   \"managementState\":\"Managed\",
                   \"namespace\":\"${MON_NS}\",
                   \"alerting\":{},
                   \"metrics\":{\"replicas\":1,\"storage\":{\"size\":\"${METRICS_SIZE}\",\"retention\":\"${METRICS_RETENTION}\"}},
-                  \"traces\":{\"sampleRatio\":\"${SAMPLE_RATIO}\",\"storage\":{\"backend\":\"pv\",\"retention\":\"${TRACES_RETENTION}\"}}
+                  \"traces\":{\"sampleRatio\":\"${SAMPLE_RATIO}\",\"storage\":{\"backend\":\"pv\",\"retention\":\"${TRACES_RETENTION}\"}}${USAGE_FRAGMENT}
                 }}}"
               echo "DSCI $DSCI monitoring configured"
 

@@ -97,6 +97,10 @@ spec:
       valuesObject:
         rhoai:
           channel: {{ .Values.components.rhoai.channel }}
+          observability:
+            usageLogs:
+              enabled: {{ .Values.components.observability.usageLogs }}
+              storageClassName: {{ .Values.storage.className | default "" | quote }}
           # Tick "RHOAI base" on the RHDP order form and the operator is
           # already installed; installing it twice is a conflict. The
           # DataScienceCluster is still applied either way, because the
@@ -379,6 +383,12 @@ spec:
     helm:
       valuesObject:
         observability:
+          # MaaS usage logs (3.6). One flag drives both halves: the bucket
+          # and Secret here, and spec.monitoring.usageLogs on the DSCI in
+          # the rhoai component. Off by default -- it stands up a SECOND
+          # LokiStack in the monitoring namespace.
+          usageLogs:
+            enabled: {{ .Values.components.observability.usageLogs }}
           lokiStackSize: {{ .Values.components.observability.lokiStackSize }}
           retentionDays: {{ .Values.components.observability.retentionDays }}
           mlflowStandalone: {{ .Values.components.observability.mlflowStandalone }}

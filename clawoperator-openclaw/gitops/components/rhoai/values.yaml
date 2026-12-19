@@ -57,6 +57,25 @@ rhoai:
   observability:
     enabled: true
     monitoringNamespace: "redhat-ods-monitoring"
+    # MaaS usage logs (3.6). Off by default -- see
+    # components/observability/values.yaml usageLogs for the full why.
+    # secretName must match what the observability component writes.
+    usageLogs:
+      enabled: false
+      secretName: "usage-logs-s3"
+      # A LOKISTACK T-SHIRT SIZE, NOT A QUANTITY. The field takes one of
+      # 1x.demo / 1x.pico / 1x.extra-small / 1x.small / 1x.medium, and the
+      # API SILENTLY REWRITES anything else: patching size "20Gi" came back
+      # as "1x.extra-small", the default, with no error. There is no
+      # retention field here at all -- it was accepted and dropped.
+      #
+      # 1x.demo deliberately. 1x.extra-small is sized for production log
+      # volume and cost 13 cores on cluster-gx496, more than every sandbox
+      # on the cluster combined. Read the value back after changing it.
+      size: "1x.demo"
+      # Defaults to gp3-csi in the CRD, which is wrong anywhere that is not
+      # AWS gp3. Passed from storage.className by the root chart.
+      storageClassName: ""
     metricsStorage: "20Gi"
     metricsRetention: "7d"
     tracesRetention: "168h"
