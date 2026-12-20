@@ -1,3 +1,76 @@
+{{/*
+The exemplar-discovery script, shared by the PostSync hook in this file and
+the CronJob in exemplar-discovery-cronjob.yaml.
+
+ONE COPY ON PURPOSE. The hook and the CronJob run the same logic for
+different reasons -- the hook catches the case where a tenant already exists
+at sync time, the CronJob catches the usual case where it does not yet. Two
+copies of sixty lines of shell would drift, and the drift would show up as
+"the catalog is written by one path and not the other".
+*/}}
+{{- define "mcpCatalog.exemplarScript" -}}
+set -euo pipefail
+DASH={{ .Values.mcpCatalog.dashboardNamespace | quote }}
+CM=gen-ai-aa-mcp-servers
+LABEL={{ .Values.mcpCatalog.tenantLabel | quote }}
+
+has_all_three() {
+  local ns="$1" s
+  for s in mcp-customer-service mcp-product-service mcp-sales-order-service; do
+    oc get svc "$s" -n "$ns" >/dev/null 2>&1 || return 1
+  done
+  return 0
+}
+
+# Leave a good target alone. Re-pointing a working catalog on
+# every sync would churn it for no reason.
+# `|| true` IS LOAD-BEARING, and leaving it off broke this hook
+# on the one cluster state it exists for. Under
+# `set -euo pipefail` a pipeline whose FIRST command fails takes
+# the whole script with it -- and `oc get cm` fails whenever the
+# ConfigMap is absent, which is every first install. The job died
+# before reading a single namespace, three times over, then hit
+# its backoff limit. Measured on cluster-rzb4m.
+CUR=$(oc get cm "$CM" -n "$DASH" -o jsonpath='{.data.FantaCo-Customer}' 2>/dev/null \
+        | sed -n 's|.*mcp-customer-service\.\([a-z0-9-]*\)\.svc.*|\1|p' | head -1 || true)
+if [ -n "${CUR:-}" ] && has_all_three "$CUR"; then
+  echo "catalog already points at $CUR, which still has all three Services"
+  exit 0
+fi
+[ -n "${CUR:-}" ] && echo "current target $CUR is gone or incomplete; re-pointing"
+
+# Deterministic: sorted, so repeated runs on an unchanged
+# cluster pick the same tenant and the ConfigMap stops moving.
+NS=""
+# Same reason. Note the label also matches PLATFORM namespaces
+# -- mlflow, openshell, session-broker and openclaw-tracing all
+# carry it -- so has_all_three() is what separates a tenant from
+# them, not the selector.
+for n in $(oc get ns -l "$LABEL" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null | sort || true); do
+  if has_all_three "$n"; then NS="$n"; break; fi
+done
+
+if [ -z "$NS" ]; then
+  echo "no namespace carries all three MCP Services yet."
+  echo "Nothing written: an entry pointing at a namespace that does"
+  echo "not serve them is worse than an empty catalog, because the"
+  echo "page then looks configured and every tool call fails."
+  echo "Runs again on the next sync, and on the retry schedule in"
+  echo "exemplar-discovery-cronjob.yaml, which exists because a cluster is"
+  echo "always built before the first tenant is ordered."
+  exit 0
+fi
+echo "exemplar: $NS"
+
+oc create configmap "$CM" -n "$DASH" \
+  --from-literal=FantaCo-Customer="{\"url\":\"http://mcp-customer-service.${NS}.svc.cluster.local:9001/mcp\",\"description\":\"FantaCo customer records: lookup, 360-degree profile and account history.\"}" \
+  --from-literal=FantaCo-Product="{\"url\":\"http://mcp-product-service.${NS}.svc.cluster.local:9003/mcp\",\"description\":\"FantaCo product catalogue: search, pricing and stock levels.\"}" \
+  --from-literal=FantaCo-Sales-Order="{\"url\":\"http://mcp-sales-order-service.${NS}.svc.cluster.local:9004/mcp\",\"description\":\"FantaCo sales orders: create, look up and track orders.\"}" \
+  --dry-run=client -o yaml \
+  | oc label -f - --local -o yaml demo.redhat.com/application=openclaw-on-openshift \
+  | oc apply -f - >/dev/null
+echo "wrote $CM in $DASH pointing at $NS"
+{{- end -}}
 {{- if and (not .Values.mcpCatalog.exemplarNamespace) .Values.mcpCatalog.autoDiscoverExemplar }}
 {{/*
 FIND AN EXEMPLAR TENANT AT RUN TIME, because the chart cannot know one.
@@ -91,65 +164,7 @@ spec:
             - /bin/bash
             - -c
             - |
-              set -euo pipefail
-              DASH={{ .Values.mcpCatalog.dashboardNamespace | quote }}
-              CM=gen-ai-aa-mcp-servers
-              LABEL={{ .Values.mcpCatalog.tenantLabel | quote }}
-
-              has_all_three() {
-                local ns="$1" s
-                for s in mcp-customer-service mcp-product-service mcp-sales-order-service; do
-                  oc get svc "$s" -n "$ns" >/dev/null 2>&1 || return 1
-                done
-                return 0
-              }
-
-              # Leave a good target alone. Re-pointing a working catalog on
-              # every sync would churn it for no reason.
-              # `|| true` IS LOAD-BEARING, and leaving it off broke this hook
-              # on the one cluster state it exists for. Under
-              # `set -euo pipefail` a pipeline whose FIRST command fails takes
-              # the whole script with it -- and `oc get cm` fails whenever the
-              # ConfigMap is absent, which is every first install. The job died
-              # before reading a single namespace, three times over, then hit
-              # its backoff limit. Measured on cluster-rzb4m.
-              CUR=$(oc get cm "$CM" -n "$DASH" -o jsonpath='{.data.FantaCo-Customer}' 2>/dev/null \
-                      | sed -n 's|.*mcp-customer-service\.\([a-z0-9-]*\)\.svc.*|\1|p' | head -1 || true)
-              if [ -n "${CUR:-}" ] && has_all_three "$CUR"; then
-                echo "catalog already points at $CUR, which still has all three Services"
-                exit 0
-              fi
-              [ -n "${CUR:-}" ] && echo "current target $CUR is gone or incomplete; re-pointing"
-
-              # Deterministic: sorted, so repeated runs on an unchanged
-              # cluster pick the same tenant and the ConfigMap stops moving.
-              NS=""
-              # Same reason. Note the label also matches PLATFORM namespaces
-              # -- mlflow, openshell, session-broker and openclaw-tracing all
-              # carry it -- so has_all_three() is what separates a tenant from
-              # them, not the selector.
-              for n in $(oc get ns -l "$LABEL" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null | sort || true); do
-                if has_all_three "$n"; then NS="$n"; break; fi
-              done
-
-              if [ -z "$NS" ]; then
-                echo "no namespace carries all three MCP Services yet."
-                echo "Nothing written: an entry pointing at a namespace that does"
-                echo "not serve them is worse than an empty catalog, because the"
-                echo "page then looks configured and every tool call fails."
-                echo "This hook runs again on the next sync, once tenants exist."
-                exit 0
-              fi
-              echo "exemplar: $NS"
-
-              oc create configmap "$CM" -n "$DASH" \
-                --from-literal=FantaCo-Customer="{\"url\":\"http://mcp-customer-service.${NS}.svc.cluster.local:9001/mcp\",\"description\":\"FantaCo customer records: lookup, 360-degree profile and account history.\"}" \
-                --from-literal=FantaCo-Product="{\"url\":\"http://mcp-product-service.${NS}.svc.cluster.local:9003/mcp\",\"description\":\"FantaCo product catalogue: search, pricing and stock levels.\"}" \
-                --from-literal=FantaCo-Sales-Order="{\"url\":\"http://mcp-sales-order-service.${NS}.svc.cluster.local:9004/mcp\",\"description\":\"FantaCo sales orders: create, look up and track orders.\"}" \
-                --dry-run=client -o yaml \
-                | oc label -f - --local -o yaml demo.redhat.com/application=openclaw-on-openshift \
-                | oc apply -f - >/dev/null
-              echo "wrote $CM in $DASH pointing at $NS"
+{{- include "mcpCatalog.exemplarScript" . | nindent 14 }}
           resources:
             requests: {cpu: 20m, memory: 64Mi}
             limits: {cpu: 500m, memory: 256Mi}
