@@ -192,6 +192,33 @@ spec:
               # size is a LOKISTACK T-SHIRT SIZE, not a quantity: the API
               # rewrites anything else to 1x.extra-small without erroring,
               # and that size cost 13 cores on gx496.
+              # DISCOVER THE DEFAULT STORAGECLASS WHEN WE WERE GIVEN NONE.
+              #
+              # storage.className is empty by default, and passing
+              # storageClassName:"" to the DSCI does NOT mean "let the
+              # cluster decide" -- the CRD substitutes ITS OWN default,
+              # gp3-csi, which exists on AWS and nowhere else. The LokiStack
+              # then builds StatefulSets whose volumeClaimTemplates ask for
+              # gp3-csi and all four PVCs sit Pending for ever.
+              #
+              # Measured on cluster-d968x: DSCI said storageClassName "",
+              # the PVCs said gp3-csi, and the stack never came up. Worse to
+              # recover than to prevent -- volumeClaimTemplates are immutable,
+              # so fixing the DSCI afterwards is not enough; the StatefulSets
+              # have to be deleted and rebuilt.
+              #
+              # So resolve it here, where `oc` can see the cluster.
+              if [ -z "${USAGE_LOGS_SC:-}" ]; then
+                USAGE_LOGS_SC=$(oc get storageclass -o jsonpath='{range .items[?(@.metadata.annotations.storageclass\.kubernetes\.io/is-default-class=="true")]}{.metadata.name}{end}' 2>/dev/null | head -1)
+                if [ -n "$USAGE_LOGS_SC" ]; then
+                  echo "usage logs: using the cluster default StorageClass $USAGE_LOGS_SC"
+                else
+                  echo "WARNING: no default StorageClass and storage.className unset;" >&2
+                  echo "WARNING: the usage-log LokiStack PVCs will not bind. Set" >&2
+                  echo "WARNING: storage.className explicitly." >&2
+                fi
+              fi
+
               USAGE_FRAGMENT=""
               if [ "${USAGE_LOGS:-false}" = "true" ]; then
                 USAGE_FRAGMENT=",\"usageLogs\":{\"size\":\"${USAGE_LOGS_SIZE}\",\"storage\":{\"type\":\"s3\",\"secretName\":\"${USAGE_LOGS_SECRET}\",\"credentialMode\":\"static\",\"storageClassName\":\"${USAGE_LOGS_SC}\"}}"
