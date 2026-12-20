@@ -1,0 +1,113 @@
+{{- if and (not .Values.mcpCatalog.exemplarNamespace) .Values.mcpCatalog.autoDiscoverExemplar .Values.mcpCatalog.exemplarCron }}
+{{/*
+THE POSTSYNC HOOK CANNOT WIN THIS RACE, SO SOMETHING HAS TO RETRY.
+
+The hook in exemplar-discovery-job.yaml writes gen-ai-aa-mcp-servers by
+finding a tenant's MCP Services and naming one. It runs on sync of this
+Application -- which happens when the CLUSTER is built, and a cluster is
+always built before any tenant exists.
+
+Measured on cluster-d968x: the hook ran at 22:53:06 and the first tenant
+namespace appeared at 23:02:20, nine minutes later. The hook did exactly the
+right thing with the information it had -- no exemplar, so no ConfigMap --
+and then never ran again, so the MCP catalog page stayed empty until someone
+re-synced by hand. Same outcome on d6shc, where it was written manually.
+
+Nothing in git changes when a tenant arrives, so Argo has no reason to sync
+and the hook has no reason to fire. A schedule is the honest answer. The
+script is already create-if-absent, so a run after the ConfigMap exists reads
+one ConfigMap and exits.
+
+Turn off with mcpCatalog.exemplarCron on a cluster that sets
+exemplarNamespace explicitly, or that never has tenants.
+*/}}
+---
+{{/*
+ITS OWN RBAC, NOT THE HOOK'S.
+
+The hook annotates its ServiceAccount as a PostSync hook with
+hook-delete-policy BeforeHookCreation, so Argo deletes and recreates it on
+every sync. A CronJob firing inside that window would fail on a missing
+ServiceAccount -- intermittently, and for no visible reason. These are plain
+resources carrying the same permissions.
+*/}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mcp-catalog-exemplar-cron
+  namespace: {{ .Values.mcpCatalog.dashboardNamespace }}
+  labels:
+    demo.redhat.com/application: "openclaw-on-openshift"
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: mcp-catalog-exemplar-cron
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces", "services"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "create", "patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: mcp-catalog-exemplar-cron
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: mcp-catalog-exemplar-cron
+subjects:
+  - kind: ServiceAccount
+    name: mcp-catalog-exemplar-cron
+    namespace: {{ .Values.mcpCatalog.dashboardNamespace }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: mcp-catalog-exemplar-cron
+  namespace: {{ .Values.mcpCatalog.dashboardNamespace }}
+  labels:
+    demo.redhat.com/application: "openclaw-on-openshift"
+spec:
+  schedule: {{ .Values.mcpCatalog.exemplarCronSchedule | quote }}
+  # Forbid, not Allow: two concurrent runs would race to create the same
+  # ConfigMap and one would log a create failure that means nothing.
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  startingDeadlineSeconds: 300
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      ttlSecondsAfterFinished: 600
+      template:
+        metadata:
+          labels:
+            demo.redhat.com/application: "openclaw-on-openshift"
+        spec:
+          serviceAccountName: mcp-catalog-exemplar-cron
+          restartPolicy: OnFailure
+          containers:
+            - name: discover
+              image: {{ .Values.mcpCatalog.image | quote }}
+              # No env: the shared script sets DASH, CM and LABEL itself from
+              # .Values, so the hook and this CronJob cannot be configured
+              # differently by accident.
+              # nindent 18, not 16: the `- |` below starts at column 16, and a
+              # block scalar's content must be indented DEEPER than its own
+              # marker. At 16 the parser ends the block after the first line
+              # and then reads the shell as YAML mappings. The hook uses 14
+              # because its `- |` sits at 12 -- the numbers differ because the
+              # nesting does, so do not copy one to the other.
+              command:
+                - /bin/bash
+                - -c
+                - |
+{{- include "mcpCatalog.exemplarScript" . | nindent 18 }}
+              resources:
+                requests: {cpu: 10m, memory: 64Mi}
+                limits: {cpu: 200m, memory: 256Mi}
+{{- end }}

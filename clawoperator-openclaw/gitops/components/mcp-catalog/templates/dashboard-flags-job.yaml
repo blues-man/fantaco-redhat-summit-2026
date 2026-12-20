@@ -130,11 +130,21 @@ spec:
                         -o jsonpath="{.spec.dashboardConfig.$f}" 2>/dev/null || true)
                 if [ "$cur" = "true" ]; then
                   echo "$f already true"
-                else
-                  oc patch odhdashboardconfig "$CR" -n "$DASH_NS" --type merge \
-                    -p "{\"spec\":{\"dashboardConfig\":{\"$f\":true}}}"
+                # A SINGLE REJECTED FLAG MUST NOT KILL THE RUN.
+                # RHOAI deprecates dashboard flags between releases and the
+                # CRD then rejects any patch that touches them -- 3.6 does
+                # exactly this to externalModels. Under set -euo pipefail
+                # that failed the hook, which failed the sync, which
+                # silently blocked the exemplar hook two steps downstream.
+                # Warn and carry on: a flag this chart cannot set is worth
+                # a line in the log, not an outage.
+                elif oc patch odhdashboardconfig "$CR" -n "$DASH_NS" --type merge \
+                       -p "{\"spec\":{\"dashboardConfig\":{\"$f\":true}}}" 2>/tmp/flagerr; then
                   echo "$f set to true"
                   changed=1
+                else
+                  echo "WARNING: could not set $f -- $(tr -d '\n' </tmp/flagerr | tail -c 160)" >&2
+                  echo "WARNING: continuing; a deprecated or unknown flag is not fatal" >&2
                 fi
               done
 

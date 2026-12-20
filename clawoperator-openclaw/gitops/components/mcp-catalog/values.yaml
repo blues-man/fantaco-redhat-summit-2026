@@ -26,6 +26,25 @@ mcpCatalog:
   # visible, and permanently empty -- 15 tenants and 45 running MCP Services
   # on cluster-fvmhh, and nothing in the dashboard.
   autoDiscoverExemplar: true
+
+  # RETRY DISCOVERY ON A SCHEDULE, because the hook above cannot win the race.
+  #
+  # The hook fires on sync of this Application, which happens when the CLUSTER
+  # is built -- and a cluster is always built before anyone orders a tenant.
+  # Measured on cluster-d968x: hook at 22:53:06, first tenant namespace at
+  # 23:02:20. The hook did the right thing with what it had (no exemplar, so
+  # no ConfigMap) and never ran again, so the catalog stayed empty until a
+  # manual re-sync. Nothing in git changes when a tenant appears, so Argo has
+  # no reason to sync and the hook has no reason to fire.
+  #
+  # The script is create-if-absent, so a run after the ConfigMap exists reads
+  # one ConfigMap and exits. Set false only where exemplarNamespace is given
+  # explicitly, or where tenants never arrive.
+  # See templates/exemplar-discovery-cronjob.yaml.
+  exemplarCron: true
+  # Every 10 minutes. Tenants are ordered minutes-to-hours after the cluster,
+  # so this bounds the empty window; it is not meant to react instantly.
+  exemplarCronSchedule: "*/10 * * * *"
   # How a tenant namespace is recognised.
   tenantLabel: "demo.redhat.com/application=openclaw-on-openshift"
   image: "image-registry.openshift-image-registry.svc:5000/openshift/cli:latest"
@@ -50,10 +69,19 @@ mcpCatalog:
     # customCondition on dsciStatus, so the DSCI must actually be
     # serving a monitoring stack. See deploy-rhoai-observability.sh.
     - observabilityDashboard
-    # externalModels: the External models page. Without it the MaaS
-    # model is Ready and INVISIBLE, which reads as "the model never
-    # deployed". From the scripts-side handoff, measured on rosa-wv5l4.
-    - externalModels
+    # externalModels: REMOVED, DEPRECATED IN 3.6 AND NOW REJECTED.
+    # It used to reveal the External models page -- without it a MaaS
+    # model was Ready and INVISIBLE, which read as "the model never
+    # deployed" (measured on rosa-wv5l4, 3.5). In 3.6 the CRD carries a
+    # validation rule that FAILS any patch touching it:
+    #   The OdhDashboardConfig "odh-dashboard-config" is invalid:
+    #     spec.dashboardConfig: no such key: externalModels
+    #     DEPRECATED: spec.dashboardConfig.externalModels must be removed
+    #     or left unchanged
+    # Under set -euo pipefail that one rejection killed the whole hook,
+    # which failed the mcp-catalog sync, which blocked the exemplar hook
+    # that writes gen-ai-aa-mcp-servers -- so the MCP catalog page stayed
+    # empty for a reason several steps removed from the error.
     # modelAsService: the Models-as-a-Service pages.
     - modelAsService
     # promptManagement: the prompt registry.
