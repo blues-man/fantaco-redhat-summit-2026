@@ -1,0 +1,226 @@
+{{- if .Values.rhoai.observability.enabled }}
+{{/*
+LET THE RHOAI OPERATOR WRITE ITS OWN PERSES DASHBOARDS.
+
+Cluster Observability Operator installs a ValidatingAdmissionPolicy,
+`authorize-cr-writes.observability.openshift.io`, that intercepts every
+CREATE/UPDATE/DELETE on perses.dev resources and runs a SubjectAccessReview
+against a VIRTUAL resource -- `<resource>.authorization.observability.openshift.io`
+-- in the same namespace. Ordinary RBAC on perses.dev is not enough; the
+requester must separately hold the verb on that authorization shim.
+
+Nothing grants it to the RHOAI operator, so on a cluster with COO installed:
+
+  DashboardReady=False  DeployFailed
+  KserveReady=False     DeployFailed
+
+  unable to patch perses.dev/v1alpha2, Kind=PersesDashboard
+  redhat-ods-monitoring/dashboard-0-cluster-admin is forbidden:
+  ValidatingAdmissionPolicy 'authorize-cr-writes.observability.openshift.io'
+  denied request: COO requires update permission on
+  persesdashboards.authorization.observability.openshift.io
+  in namespace "redhat-ods-monitoring"
+
+WHY IT LOOKS LIKE NOTHING IS WRONG. The dashboards are CREATED fine -- the
+first write lands before COO's policy is in place -- so the Observe & monitor
+pages render and `oc get persesdashboard` lists all nine. Only later UPDATES
+are refused, which shows up as a stale dashboard and a DSC that never reaches
+Ready. Measured on cluster-d968x: nine dashboards present, both conditions
+False for five hours, and `oc auth can-i` reports "no" for a misleading
+reason -- it cannot resolve a virtual resource through discovery, so it
+answers no whether or not the permission exists. A real SubjectAccessReview
+is the only check that tells the truth here.
+
+COO ships exactly the right ClusterRoles for this -- `persesdashboard-editor-role`
+and `persesdatasource-editor-role`, each carrying the authorization-shim verbs.
+They just are not bound to anyone. This binds them.
+
+A POSTSYNC HOOK AT WAVE 1, NOT A PLAIN MANIFEST. redhat-ods-monitoring does
+not exist during the sync waves: the operator creates it only once
+dsci-monitoring-job (PostSync, wave 0) sets spec.monitoring on the DSCI. A
+RoleBinding declared as a normal resource would be applied into a namespace
+that is not there yet and fail the sync. Wave 1 puts this after that job,
+which itself waits for MonitoringStackAvailable=True.
+*/}}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rhoai-perses-rbac
+  namespace: {{ .Values.rhoai.operatorNamespace }}
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "1"
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: rhoai-perses-rbac
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "1"
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    verbs: ["get", "list", "create", "patch", "update"]
+  # `bind` ON THE TWO CLUSTERROLES, AND ONLY THOSE TWO.
+  #
+  # Kubernetes refuses to let an identity create a RoleBinding granting
+  # permissions it does not itself hold -- privilege-escalation prevention.
+  # The documented escape is the `bind` verb on the specific ClusterRole
+  # being referenced, which is narrower than granting this job the perses
+  # permissions outright. resourceNames keeps it to COO's two editor roles,
+  # so this hook cannot be repurposed to bind anything else.
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    resourceNames:
+      - persesdashboard-editor-role
+      - persesdatasource-editor-role
+    verbs: ["bind"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: rhoai-perses-rbac
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "1"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: rhoai-perses-rbac
+subjects:
+  - kind: ServiceAccount
+    name: rhoai-perses-rbac
+    namespace: {{ .Values.rhoai.operatorNamespace }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: rhoai-perses-rbac
+  namespace: {{ .Values.rhoai.operatorNamespace }}
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      serviceAccountName: rhoai-perses-rbac
+      restartPolicy: OnFailure
+      containers:
+        - name: bind
+          image: image-registry.openshift-image-registry.svc:5000/openshift/cli:latest
+          env:
+            - name: MON_NS
+              value: {{ .Values.rhoai.observability.monitoringNamespace | quote }}
+            - name: OPERATOR_NS
+              value: {{ .Values.rhoai.operatorNamespace | quote }}
+            - name: APP_NS
+              value: {{ .Values.rhoai.applicationNamespace | default "redhat-ods-applications" | quote }}
+            # TWO WRITERS, NOT ONE -- and missing the second cost a whole
+            # evening. Both of these apply PersesDashboards into the
+            # monitoring namespace, and the COO policy judges each by its own
+            # identity, so binding one leaves the other denied:
+            #
+            #   redhat-ods-operator-controller-manager  the RHOAI operator,
+            #     owns dashboard-0-cluster-admin and the kserve dashboards
+            #   maas-controller                          owns the MaaS usage
+            #     dashboards AND the usage-logs Perses datasources
+            #
+            # The maas-controller one is the expensive one to miss. Its
+            # reconcile aborts on the denied dashboard apply BEFORE it
+            # creates the datasources, so perses-operator never builds
+            # usage-logs-all-secret, and the Usage tab fails with
+            #   404 ... secret "usage-logs-all-secret" attached doesn't exist
+            # which looks like a Loki problem and is not.
+            #
+            # "<namespace>:<serviceaccount>" per entry, space separated.
+            - name: WRITERS
+              value: {{ .Values.rhoai.observability.persesWriters | default (list (printf "%s:redhat-ods-operator-controller-manager" (.Values.rhoai.operatorNamespace | default "redhat-ods-operator")) (printf "%s:maas-controller" (.Values.rhoai.applicationNamespace | default "redhat-ods-applications"))) | join " " | quote }}
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -euo pipefail
+
+              # The namespace is operator-created. Wave 1 puts this after
+              # dsci-monitoring-job, but that job exits on a WARNING when
+              # MonitoringStackAvailable is slow, so do not assume.
+              for i in $(seq 1 60); do
+                if oc get ns "$MON_NS" >/dev/null 2>&1; then break; fi
+                echo "waiting for namespace $MON_NS ($i/60)"
+                sleep 10
+              done
+              if ! oc get ns "$MON_NS" >/dev/null 2>&1; then
+                echo "WARNING: $MON_NS never appeared; nothing to bind." >&2
+                echo "WARNING: monitoring is probably not configured. Not an" >&2
+                echo "WARNING: error here -- there are no dashboards to guard." >&2
+                exit 0
+              fi
+
+              # NOT FATAL IF THE CLUSTERROLES ARE ABSENT. They come from COO.
+              # On a cluster without COO there is no admission policy either,
+              # so there is nothing to fix and failing here would fail the
+              # whole rhoai sync for a problem that does not exist.
+              for cr in persesdashboard-editor-role persesdatasource-editor-role; do
+                if ! oc get clusterrole "$cr" >/dev/null 2>&1; then
+                  echo "WARNING: ClusterRole $cr not found -- is COO installed?" >&2
+                  echo "WARNING: skipping; without COO there is no admission" >&2
+                  echo "WARNING: policy to satisfy." >&2
+                  continue
+                fi
+                for w in $WRITERS; do
+                  wns="${w%%:*}"; wsa="${w##*:}"
+                  # Name it after the ServiceAccount, not a fixed prefix:
+                  # two writers binding the same ClusterRole in one namespace
+                  # need two RoleBindings, and a shared name would mean the
+                  # second silently overwrote the first.
+                  oc create rolebinding "${wsa}-${cr%-role}" \
+                    -n "$MON_NS" \
+                    --clusterrole="$cr" \
+                    --serviceaccount="${wns}:${wsa}" \
+                    --dry-run=client -o yaml \
+                    | oc apply -f - >/dev/null
+                  echo "bound $cr to ${wns}:${wsa} in $MON_NS"
+                done
+              done
+
+              # PROVE IT WITH A SubjectAccessReview, NOT `oc auth can-i`.
+              # can-i resolves the resource through discovery first, and these
+              # authorization.observability.openshift.io resources are virtual
+              # -- discovery does not know them, so can-i answers "no" even
+              # when the permission is present. That cost an hour on d968x.
+              # Built with printf, NOT a heredoc. A heredoc terminator has to
+              # sit at the start of its line, and every line in this script is
+              # already indented by the YAML block scalar -- so `<<SAR` never
+              # closes and the shell swallows the rest of the file. (`<<-SAR`
+              # does not rescue it either: that strips leading TABS, and this
+              # is indented with spaces.)
+              ok=1
+              for w in $WRITERS; do
+                wns="${w%%:*}"; wsa="${w##*:}"
+                for r in persesdashboards persesdatasources; do
+                  allowed=$(printf '{"apiVersion":"authorization.k8s.io/v1","kind":"SubjectAccessReview","spec":{"user":"system:serviceaccount:%s:%s","resourceAttributes":{"namespace":"%s","group":"authorization.observability.openshift.io","resource":"%s","verb":"update"}}}' \
+                              "$wns" "$wsa" "$MON_NS" "$r" \
+                            | oc create -f - -o jsonpath='{.status.allowed}' 2>/dev/null || true)
+                  if [ "${allowed:-}" = "true" ]; then
+                    echo "verified: ${wsa} may update ${r}"
+                  else
+                    echo "WARNING: ${wns}:${wsa} still cannot update $r" >&2
+                    ok=0
+                  fi
+                done
+              done
+              [ "$ok" = "1" ] || echo "WARNING: perses writes may still be denied" >&2
+          resources:
+            requests: {cpu: 10m, memory: 64Mi}
+            limits: {cpu: 200m, memory: 256Mi}
+{{- end }}

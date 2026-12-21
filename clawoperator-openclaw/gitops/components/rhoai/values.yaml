@@ -3,7 +3,28 @@ rhoai:
   # validated against.
   channel: "stable-3.x"
   operatorNamespace: "redhat-ods-operator"
+  # Where the RHOAI workloads live. Needed because maas-controller runs here,
+  # not in the operator namespace, and it is one of the two identities that
+  # must be allowed to write Perses dashboards -- see
+  # templates/perses-editor-rbac.yaml.
+  applicationNamespace: "redhat-ods-applications"
   dscName: "default-dsc"
+
+  aiHub:
+    # Retry the model-catalog data image when its initialisation has failed.
+    #
+    # The copy runs in the model-catalog pod's own init containers, and after
+    # a failure the controller scales that Deployment to ZERO -- so the thing
+    # that would retry can never run, the condition never clears, and both
+    # Models -> Model catalog and the MCP catalog page 503. Seen on d6shc
+    # (where it went unexplained) and again on d968x.
+    #
+    # The hook re-selects the digest the release already put in the init
+    # container, which is what the error message asks for, and acts only when
+    # the catalog is actually stuck. Set false to leave a stuck catalog alone.
+    retryDataImage: true
+    # Namespace the aiHub creates its instances in; matches the DSC default.
+    instancesNamespace: "rhoai-model-registries"
   # Hard dependency from RHOAI 3.6 -- mcp-lifecycle-operator mounts two
   # cert-manager-issued secrets and hangs in ContainerCreating for ever
   # without them. ROSA does not ship cert-manager. See
