@@ -1,0 +1,168 @@
+{{- if .Values.rhoai.aiHub.retryDataImage }}
+{{/*
+UNSTICK THE MODEL CATALOG WHEN ITS DATA IMAGE INITIALISATION HAS FAILED.
+
+Symptom, measured on cluster-d968x and before that on d6shc:
+
+  Catalog/catalog  Ready=False  DataImageInitializationFailed
+    "Required data image files could not be copied. Correct
+     spec.catalogDataImageStream or spec.benchmarkDataImageStream and
+     retry the selected images"
+  AIHubReady=False on the DataScienceCluster
+  deploy/model-catalog scaled to 0, so Models -> Model catalog and the
+  MCP catalog page both 503
+
+IT IS A DEADLOCK, NOT A BROKEN IMAGE. The catalog data is copied by the
+model-catalog pod's own init containers (catalog-data-init and
+benchmark-data-init, into emptyDir volumes). After the first failure the
+controller scales the Deployment to ZERO -- so the init containers that
+would do the copy can never run again, and the condition never clears.
+Nothing retries it. On d6shc it sat failed indefinitely and was written
+off as an unexplained RHOAI defect.
+
+The image itself is fine. Pulling
+registry.redhat.io/rhai/ai-hub-catalog-rhel9 by hand on the same cluster
+and in the same namespace succeeded, so this is not a pull secret, a
+mirror or an arch problem.
+
+The recovery is the one the message asks for: SELECT the images
+explicitly. catalogDataImageStream accepts "" (release default) or
+sha256:<64 hex>, and writing a digest counts as a new selection, which
+makes the controller scale the Deployment back up and retry. On d968x it
+went Ready 17 seconds later and AIHubReady followed.
+
+THE DIGEST IS READ OFF THE DEPLOYMENT, NEVER HARDCODED. The correct digest
+is whatever this RHOAI release already put in the init container, so take
+it from there. A digest written into the chart would be wrong at the next
+release and would pin every cluster to a stale catalog -- worse than the
+bug.
+
+Only acts when the catalog is actually stuck. A healthy catalog is left
+alone, so this is safe to re-run and safe on clusters that never hit it.
+*/}}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rhoai-aihub-catalog-retry
+  namespace: {{ .Values.rhoai.operatorNamespace }}
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "2"
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: rhoai-aihub-catalog-retry
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "2"
+rules:
+  - apiGroups: ["aihub.opendatahub.io"]
+    resources: ["catalogs"]
+    verbs: ["get", "list", "patch", "update"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: rhoai-aihub-catalog-retry
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "2"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: rhoai-aihub-catalog-retry
+subjects:
+  - kind: ServiceAccount
+    name: rhoai-aihub-catalog-retry
+    namespace: {{ .Values.rhoai.operatorNamespace }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: rhoai-aihub-catalog-retry
+  namespace: {{ .Values.rhoai.operatorNamespace }}
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "2"
+spec:
+  backoffLimit: 2
+  template:
+    spec:
+      serviceAccountName: rhoai-aihub-catalog-retry
+      restartPolicy: OnFailure
+      containers:
+        - name: retry
+          image: image-registry.openshift-image-registry.svc:5000/openshift/cli:latest
+          env:
+            - name: NS
+              value: {{ .Values.rhoai.aiHub.instancesNamespace | default "rhoai-model-registries" | quote }}
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -uo pipefail
+
+              # Give the operator time to create the Catalog in the first
+              # place. Absent is not a failure: aiHub may be Removed, or the
+              # DSC may still be settling, and in neither case is there
+              # anything here to repair.
+              for i in $(seq 1 40); do
+                if oc get catalog catalog -n "$NS" >/dev/null 2>&1; then break; fi
+                echo "waiting for Catalog/catalog in $NS ($i/40)"
+                sleep 15
+              done
+              if ! oc get catalog catalog -n "$NS" >/dev/null 2>&1; then
+                echo "no Catalog in $NS; nothing to do (aiHub may be Removed)"
+                exit 0
+              fi
+
+              reason=$(oc get catalog catalog -n "$NS" \
+                -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason}' 2>/dev/null)
+              if [ "$reason" != "DataImageInitializationFailed" ]; then
+                echo "catalog Ready reason is '${reason:-unset}' -- not stuck, leaving it alone"
+                exit 0
+              fi
+              echo "catalog is stuck at DataImageInitializationFailed; retrying"
+
+              # The digest this release intends, straight off the init
+              # container the controller generated.
+              DIGEST=$(oc get deploy model-catalog -n "$NS" \
+                -o jsonpath='{.spec.template.spec.initContainers[?(@.name=="catalog-data-init")].image}' 2>/dev/null \
+                | sed -n 's/.*@\(sha256:[a-f0-9]\{64\}\).*/\1/p')
+              if [ -z "${DIGEST:-}" ]; then
+                echo "WARNING: could not read a digest from deploy/model-catalog's" >&2
+                echo "WARNING: catalog-data-init container. Not guessing one -- a" >&2
+                echo "WARNING: wrong digest pins the catalog to the wrong content." >&2
+                exit 0
+              fi
+              echo "selecting $DIGEST"
+
+              oc patch catalog catalog -n "$NS" --type=merge \
+                -p "{\"spec\":{\"catalogDataImageStream\":\"${DIGEST}\",\"benchmarkDataImageStream\":\"${DIGEST}\"}}" \
+                || { echo "WARNING: patch rejected" >&2; exit 0; }
+
+              for i in $(seq 1 40); do
+                r=$(oc get catalog catalog -n "$NS" \
+                  -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)
+                if [ "$r" = "True" ]; then
+                  echo "catalog Ready; model-catalog replicas=$(oc get deploy model-catalog -n "$NS" -o jsonpath='{.spec.replicas}' 2>/dev/null)"
+                  exit 0
+                fi
+                echo "waiting for catalog Ready (currently ${r:-unset}, $i/40)"
+                sleep 15
+              done
+              echo "WARNING: catalog did not reach Ready in time." >&2
+              echo "WARNING: check 'oc get catalog catalog -n $NS -o yaml'." >&2
+          resources:
+            requests: {cpu: 10m, memory: 64Mi}
+            limits: {cpu: 200m, memory: 256Mi}
+{{- end }}
