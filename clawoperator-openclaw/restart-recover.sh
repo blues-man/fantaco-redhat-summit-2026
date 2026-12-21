@@ -23,6 +23,15 @@
 #    refresh writes a broker-routes ConfigMap for exactly this -- restore
 #    from there, into EVERY replica.
 #
+#  4 EVERY SEAT THEN SERVES 502, WITH EVERYTHING READING HEALTHY. Each
+#    tenant's openshell-console-proxy is an nginx whose upstream is rendered
+#    by an init container at POD START. Resuming a sandbox gives it a new
+#    pod IP and the proxy keeps addressing the old one. Measured on
+#    cluster-d968x: both Sandbox CRs Ready=True, both pods Running, both
+#    seats 502 -- which reads as "the sandboxes failed to start" and sends
+#    you back to step 1. A rollout restart of the proxy is the whole fix.
+#    412 rather than 502 means the sandbox really is still suspended.
+#
 # Safe to re-run. Touches only this cluster.
 #
 #   ./restart-recover.sh            # repair
@@ -265,13 +274,81 @@ echo
 # Route is the only check that crosses all of them. On rzb4m the fleet read
 # 30/30 Ready while two seats served 404.
 echo "── attendee routes ────────────────────────────────"
-ok_=0; bad_=0
-for h in $(oc get routes -A --no-headers 2>/dev/null | awk '$3 ~ /^claw-user/{print $3}' | sort -u); do
-  c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 "https://$h/" 2>/dev/null)
-  if [ "$c" = "200" ]; then ok_=$((ok_+1)); else bad_=$((bad_+1)); bad "$c  $h"; fi
+# A 502 HERE IS USUALLY THE PROXY, NOT THE SANDBOX -- and it is the last
+# thing a stop/start breaks.
+#
+# Each tenant runs its own openshell-console-proxy, an nginx whose upstream
+# is rendered by an init container AT POD START. Resuming a sandbox gives it
+# a NEW pod IP, and the proxy goes on addressing the old one, so every seat
+# answers 502 with a Sandbox CR that reads Ready=True and a pod that is
+# Running. Measured on cluster-d968x: both sandboxes Ready, both seats 502,
+# and a rollout restart of the two proxies took them to 200.
+#
+# The symptom is worth separating from the suspended case: while a sandbox
+# is suspended the proxy answers 412, not 502. 412 means go back and start
+# the sandbox; 502 with a Ready sandbox means restart the proxy.
+#
+# So repair rather than just report, then re-check. Only namespaces that
+# actually failed get restarted.
+route_ns() { # host -> namespace serving it
+  oc get routes -A -o jsonpath='{range .items[*]}{.spec.host}{" "}{.metadata.namespace}{"\n"}{end}' 2>/dev/null \
+    | awk -v h="$1" '$1==h{print $2; exit}'
+}
+probe() { curl -s -o /dev/null -w '%{http_code}' --max-time 30 "https://$1/" 2>/dev/null; }
+
+HOSTS=$(oc get routes -A --no-headers 2>/dev/null | awk '$3 ~ /^claw-user/{print $3}' | sort -u)
+ok_=0; bad_=0; retry_ns=""
+for h in $HOSTS; do
+  c=$(probe "$h")
+  if [ "$c" = "200" ]; then ok_=$((ok_+1)); continue; fi
+  if [ "$c" = "502" ] || [ "$c" = "503" ]; then
+    ns=$(route_ns "$h")
+    # de-duplicate: one proxy serves one namespace
+    case " $retry_ns " in *" $ns "*) ;; *) retry_ns="$retry_ns $ns";; esac
+  else
+    bad_=$((bad_+1)); bad "$c  $h"
+  fi
 done
-if [ "$bad_" -eq 0 ]; then ok "all $ok_ attendee route(s) return 200"
-else warn "$ok_ serving, $bad_ not -- 404 means the exposed service, 502/503 means the sandbox"; fi
+
+if [ -n "${retry_ns// /}" ]; then
+  if [ "$MODE" = "--check" ]; then
+    for ns in $retry_ns; do
+      warn "$ns: seat returns 502/503 with the sandbox up -- stale console proxy"
+      echo "      ${D}oc rollout restart deploy/openshell-console-proxy -n $ns${N}"
+    done
+  else
+    for ns in $retry_ns; do
+      [ -n "$ns" ] || continue
+      if oc rollout restart deploy/openshell-console-proxy -n "$ns" >/dev/null 2>&1; then
+        warn "$ns: stale console proxy, restarting"
+      else
+        bad "$ns: could not restart openshell-console-proxy"
+      fi
+    done
+    for ns in $retry_ns; do
+      [ -n "$ns" ] || continue
+      oc rollout status deploy/openshell-console-proxy -n "$ns" --timeout=180s >/dev/null 2>&1
+    done
+    # Re-probe only what failed. A proxy that is still not serving after its
+    # own rollout completed is a real fault, so it counts as bad this time.
+    for h in $HOSTS; do
+      ns=$(route_ns "$h")
+      case " $retry_ns " in *" $ns "*) ;; *) continue;; esac
+      c=$(probe "$h")
+      if [ "$c" = "200" ]; then ok_=$((ok_+1)); ok "recovered after proxy restart  $h"
+      else bad_=$((bad_+1)); bad "$c  $h  (still failing after proxy restart)"; fi
+    done
+  fi
+fi
+
+if [ "$bad_" -eq 0 ] && [ -z "${retry_ns// /}" ]; then
+  ok "all $ok_ attendee route(s) return 200"
+elif [ "$bad_" -eq 0 ]; then
+  ok "$ok_ attendee route(s) return 200"
+else
+  warn "$ok_ serving, $bad_ not -- 404 means the exposed service, 412 means the"
+  warn "sandbox is still suspended, 502/503 after a proxy restart is a real fault"
+fi
 
 echo
 echo "${D}Then confirm with:  ./demo-flow-test-sandboxed.sh${N}"
