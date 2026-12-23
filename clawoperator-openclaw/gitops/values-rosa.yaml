@@ -1,0 +1,120 @@
+# ============================================================
+# ROSA overlay
+#
+#   helm template . -f values.yaml -f values-rosa.yaml ...
+#   argocd app set <app> --values values.yaml --values values-rosa.yaml
+#
+# WHY A FILE AND NOT BETTER DEFAULTS. Three settings in values.yaml are
+# correct for RHDP BareMetal/CNV orders and WRONG on ROSA. None can be
+# auto-detected: Argo renders Helm client-side, so `lookup` returns empty
+# and the chart cannot see the cluster it is about to install onto.
+#
+# They were already documented, but as three comments in two files. Every
+# one of them fails in the same expensive direction -- a Degraded resource
+# holds its sync wave, so everything below reads Missing rather than
+# broken, and you go looking for the wrong thing. Collected here so a ROSA
+# install is one extra -f rather than three pieces of folklore.
+#
+# RUN THE PREFLIGHT BELOW FIRST. One of the three cannot be written down in
+# advance; it differs per cluster.
+# ============================================================
+
+maas:
+  # ---------------------------------------------------------------
+  # 1. THE INGRESS CERT SECRET. You must look this up -- see below.
+  # ---------------------------------------------------------------
+  # values.yaml defaults to cert-manager-ingress-cert, which is what RHDP
+  # sandbox clusters get from cert-manager. ROSA names it after the
+  # INTERNAL CLUSTER ID instead:
+  #
+  #     <cluster-id>-primary-cert-bundle-secret
+  #
+  # so the default resolves to nothing and the Gateway sits at "invalid
+  # certificate reference". That is Degraded, which holds its sync wave,
+  # so the ENTIRE MaaS chain below reads Missing rather than broken -- and
+  # the PostSync hook that annotates the Authorino Service never runs
+  # either, which then presents as the Authorino TLS deadlock rather than
+  # as a certificate name. Measured on rosa-4brhx, 2026-12-11.
+  #
+  # Get the real name:
+  #
+  #   oc get ingresscontroller default -n openshift-ingress-operator \
+  #     -o jsonpath='{.spec.defaultCertificate.name}'
+  #
+  # Then replace the placeholder. Leaving it as-is is NOT better than the
+  # BareMetal default -- it fails the same way.
+  tlsSecretName: "REPLACE-ME-primary-cert-bundle-secret"
+
+  # ---------------------------------------------------------------
+  # 2. LoadBalancer, not ClusterIP
+  # ---------------------------------------------------------------
+  # ROSA has a cloud load balancer and Route53, so the Gateway Service
+  # becomes a real ELB with DNS and the client reaches Envoy directly.
+  # ClusterIP is the BareMetal/CNV answer, where there is no LB and no DNS
+  # zone, and LoadBalancer would leave the Gateway <pending> for ever.
+  #
+  # THIS ALSO AVOIDS AN SNI TRAP. With ClusterIP the chart puts an
+  # OpenShift Route in front. The chart's own Route is `passthrough`
+  # (components/maas/templates/gateway.yaml), which forwards the client
+  # SNI unchanged and matches the listener hostname -- so ClusterIP is
+  # fine as shipped. But if you ALSO set createGatewayClass: false to
+  # reuse RHOAI's data-science-gateway-class, that path produces a
+  # REENCRYPT Route: the router opens a second TLS connection carrying no
+  # matching SNI, Envoy finds no filter chain, and HAProxy serves its own
+  # 503 while Gateway=Programmed, Route=Admitted and the Service has
+  # endpoints. Reported on a ROSA HCP install, 2026-12-21.
+  #
+  # With LoadBalancer there is no Route in the path at all, so the
+  # question does not arise. That is the main reason to prefer it here
+  # beyond the DNS.
+  gatewayServiceType: "LoadBalancer"
+
+storage:
+  # ---------------------------------------------------------------
+  # 3. gp3-csi
+  # ---------------------------------------------------------------
+  # Empty means "cluster default StorageClass", which on ROSA *is* gp3-csi,
+  # so plain PVCs would bind either way. The LokiStack CRD is the exception:
+  # it REQUIRES spec.storageClassName and rejects the object when it is
+  # empty, unlike a PVC which may omit it. So an empty value here costs you
+  # cluster logging and the MaaS usage logs specifically, while everything
+  # else looks fine.
+  #
+  # Setting it explicitly also feeds every other PVC in the stack, which is
+  # what you want -- one class, not a mix.
+  className: "gp3-csi"
+
+# ============================================================
+# PREFLIGHT -- run on the ROSA cluster before installing
+# ============================================================
+#
+#   # 1. the cert secret name for maas.tlsSecretName above
+#   oc get ingresscontroller default -n openshift-ingress-operator \
+#     -o jsonpath='{.spec.defaultCertificate.name}{"\n"}'
+#
+#   # 2. confirm gp3-csi is the default StorageClass
+#   oc get storageclass
+#
+#   # 3. Gateway API must be enabled, and openshift-default must exist
+#   #    (createGatewayClass: true in values.yaml creates it if absent)
+#   oc get gatewayclass
+#
+# ============================================================
+# AFTER INSTALL -- the two checks worth doing on ROSA specifically
+# ============================================================
+#
+#   # The Gateway got an ELB and is programmed, not <pending>
+#   oc get svc -n openshift-ingress | grep maas-default-gateway
+#   oc get gateway maas-default-gateway -n openshift-ingress \
+#     -o jsonpath='{.status.conditions[?(@.type=="Programmed")].status}{"\n"}'
+#
+#   # Authorino can reach maas-api over TLS. It trusts the service-ca only
+#   # because its own listener secret carries the signer as a SECOND
+#   # certificate, mounted into /etc/ssl/certs where Go scans for trust
+#   # anchors -- a side effect of templates/authorino-cert-job.yaml, not a
+#   # declared intent. If the count below is not 2, or the Job did not
+#   # complete, inference 403s with the TLS error visible ONLY in the
+#   # maas-api log, while Authorino logs a bare PERMISSION_DENIED.
+#   oc get secret authorino-server-cert -n kuadrant-system \
+#     -o jsonpath='{.data.tls\.crt}' | base64 -d | grep -c 'BEGIN CERTIFICATE'
+#   oc -n redhat-ai-gateway-infra logs deploy/maas-api | grep -i 'tls handshake'
